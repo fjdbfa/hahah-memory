@@ -1,0 +1,16 @@
+__pycache__/
+.venv/
+venv/
+api-key.txt
+*.db
+*.db-*
+*.log
+*.pid
+*.pem
+*.key
+.env*
+backups/
+models/
+cloudflared
+tunnel-url.txt
+tunnel-*.txt

@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>共享记忆管理</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0;background:#f5f5f5;color:#222}
+.wrap{max-width:860px;margin:0 auto;padding:16px}
+h1{font-size:20px}.card{background:#fff;border-radius:10px;padding:14px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+input,textarea,select{width:100%;box-sizing:border-box;padding:9px;border:1px solid #ccc;border-radius:8px;margin:4px 0;font-size:14px}
+button{background:#222;color:#fff;border:0;border-radius:8px;padding:9px 16px;cursor:pointer;font-size:14px}
+button.ghost{background:#eee;color:#222}button.danger{background:#c0392b}
+.row{display:flex;gap:8px}.row>*{flex:1}.row button{flex:0 0 auto}
+.mem{border-top:1px solid #eee;padding:10px 0}.meta{color:#888;font-size:12px}
+.tag{background:#eef;border-radius:6px;padding:1px 7px;font-size:12px;margin-right:4px}
+#msg{color:#c0392b;min-height:20px}.stats{color:#555;font-size:14px}
+</style></head><body><div class="wrap">
+<h1>共享记忆管理</h1>
+<div class="card">
+  <div class="row"><input id="key" type="password" placeholder="粘贴 API 密钥（只存在你浏览器里）"><button onclick="saveKey()">连接</button></div>
+  <div id="msg"></div><div class="stats" id="stats"></div>
+</div>
+<div class="card">
+  <div class="row"><input id="q" placeholder="搜索记忆（语义+关键词）" onkeydown="if(event.key==='Enter')search()"><button onclick="search()">搜索</button><button class="ghost" onclick="list()">全部</button></div>
+  <div id="list"></div>
+</div>
+<div class="card">
+  <b>写入新记忆</b>
+  <div class="row"><input id="agent" placeholder="智能体名字，如 agent-a"><input id="tags" placeholder="标签，逗号分隔"></div>
+  <textarea id="content" rows="3" placeholder="记忆内容"></textarea>
+  <button onclick="writeMem()">写入</button>
+</div>
+</div><script>
+const $=id=>document.getElementById(id);
+let KEY=localStorage.getItem('memkey')||'';
+if(KEY){$('key').value=KEY;init();}
+function headers(){return{'Authorization':'Bearer '+KEY,'Content-Type':'application/json'}}
+async function api(path,opt){const r=await fetch(path,{...opt,headers:headers()});const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}
+function saveKey(){KEY=$('key').value.trim();localStorage.setItem('memkey',KEY);init();}
+async function init(){try{const s=await api('/memory/stats');$('msg').textContent='';
+  $('stats').textContent=`共 ${s.total} 条记忆，${s.vectors} 条向量，模型 ${s.model}，向量${s.vector_ready?'就绪':'加载中'}；智能体：`+s.agents.map(a=>`${a.agent}(${a.count})`).join('、');
+  list();}catch(e){$('msg').textContent='连接失败：'+e.message+'（密钥对吗？）'}}
+function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+const displayed = new Map();
+function render(ms){displayed.clear();ms.forEach(m=>displayed.set(m.id,m));$('list').innerHTML=ms.length?ms.map(m=>`<div class="mem">
+  <div>${esc(m.content)}</div>
+  <div class="meta">#${m.id} · ${esc(m.agent)} · ${new Date(m.created_at*1000).toLocaleString()} ${m.vector_distance!==undefined?'· 向量距离 '+m.vector_distance:''}</div>
+  <div>${(m.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
+  <div style="margin-top:6px"><button class="ghost" onclick="editMem(${m.id})">编辑</button> <button class="ghost" onclick="historyMem(${m.id})">历史版本</button>
+  <button class="danger" onclick="delMem(${m.id})">删除</button></div></div>`).join(''):'<p>没有记忆</p>'}
+async function list(){try{render((await api('/memory/list?limit=50')).memories)}catch(e){$('msg').textContent=e.message}}
+async function search(){const q=$('q').value.trim();if(!q)return list();
+  try{render((await api('/memory/search?limit=50&q='+encodeURIComponent(q))).memories)}catch(e){$('msg').textContent=e.message}}
+async function writeMem(){try{await api('/memory/write',{method:'POST',body:JSON.stringify({
+  agent:$('agent').value||'admin',content:$('content').value,
+  tags:$('tags').value.split(',').map(s=>s.trim()).filter(Boolean)})});
+  $('content').value='';init();}catch(e){$('msg').textContent=e.message}}
+async function delMem(id){if(!confirm('删除记忆 #'+id+'？'))return;
+  try{await api('/memory/delete',{method:'POST',body:JSON.stringify({id})});init();}catch(e){$('msg').textContent=e.message}}
+async function editMem(id){const m=displayed.get(id);const c=prompt('新内容（留空取消）',m.content);if(!c)return;
+  try{await api('/memory/update',{method:'POST',body:JSON.stringify({id,content:c,expected_revision:m.revision})});init();}catch(e){$('msg').textContent=e.message}}
+async function historyMem(id){
+  try {
+    const current=displayed.get(id);
+    const {versions}=await api('/memory/history?id='+id);
+    if(!versions.length){$('msg').textContent='暂无历史版本';return;}
+    const dialog=document.createElement('dialog');
+    const close=document.createElement('button');
+    close.textContent='关闭';
+    close.onclick=()=>dialog.close();
+    dialog.append(close);
+    dialog.addEventListener('close',()=>dialog.remove());
+    for(const version of versions){
+      const text=document.createElement('p');
+      text.textContent=new Date(version.archived_at*1000).toLocaleString()+' · '+version.content;
+      const restore=document.createElement('button');
+      restore.textContent='恢复此版本';
+      restore.onclick=async()=>{
+        if(!confirm('恢复这条记忆的正文和标签？'))return;
+        try{
+          await api('/memory/update',{method:'POST',body:JSON.stringify({
+            id,content:version.content,tags:version.tags,expected_revision:current.revision
+          })});
+          dialog.close();
+          init();
+        }catch(e){dialog.close();$('msg').textContent=e.message;}
+      };
+      dialog.append(text,restore);
+    }
+    document.body.append(dialog);
+    dialog.showModal();
+  }catch(e){$('msg').textContent=e.message;}
+}
+</script></body></html>
