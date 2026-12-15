@@ -1,92 +1,311 @@
-<!DOCTYPE html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>共享记忆管理</title>
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>共享记忆库 · Hahah</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:0;background:#f5f5f5;color:#222}
-.wrap{max-width:860px;margin:0 auto;padding:16px}
-h1{font-size:20px}.card{background:#fff;border-radius:10px;padding:14px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}
-input,textarea,select{width:100%;box-sizing:border-box;padding:9px;border:1px solid #ccc;border-radius:8px;margin:4px 0;font-size:14px}
-button{background:#222;color:#fff;border:0;border-radius:8px;padding:9px 16px;cursor:pointer;font-size:14px}
-button.ghost{background:#eee;color:#222}button.danger{background:#c0392b}
-.row{display:flex;gap:8px}.row>*{flex:1}.row button{flex:0 0 auto}
-.mem{border-top:1px solid #eee;padding:10px 0}.meta{color:#888;font-size:12px}
-.tag{background:#eef;border-radius:6px;padding:1px 7px;font-size:12px;margin-right:4px}
-#msg{color:#c0392b;min-height:20px}.stats{color:#555;font-size:14px}
-</style></head><body><div class="wrap">
-<h1>共享记忆管理</h1>
-<div class="card">
-  <div class="row"><input id="key" type="password" placeholder="粘贴 API 密钥（只存在你浏览器里）"><button onclick="saveKey()">连接</button></div>
-  <div id="msg"></div><div class="stats" id="stats"></div>
-</div>
-<div class="card">
-  <div class="row"><input id="q" placeholder="搜索记忆（语义+关键词）" onkeydown="if(event.key==='Enter')search()"><button onclick="search()">搜索</button><button class="ghost" onclick="list()">全部</button></div>
-  <div id="list"></div>
-</div>
-<div class="card">
-  <b>写入新记忆</b>
-  <div class="row"><input id="agent" placeholder="智能体名字，如 agent-a"><input id="tags" placeholder="标签，逗号分隔"></div>
-  <textarea id="content" rows="3" placeholder="记忆内容"></textarea>
-  <button onclick="writeMem()">写入</button>
-</div>
-</div><script>
-const $=id=>document.getElementById(id);
-let KEY=localStorage.getItem('memkey')||'';
-if(KEY){$('key').value=KEY;init();}
-function headers(){return{'Authorization':'Bearer '+KEY,'Content-Type':'application/json'}}
-async function api(path,opt){const r=await fetch(path,{...opt,headers:headers()});const d=await r.json();if(!r.ok)throw new Error(d.error||r.status);return d}
-function saveKey(){KEY=$('key').value.trim();localStorage.setItem('memkey',KEY);init();}
-async function init(){try{const s=await api('/memory/stats');$('msg').textContent='';
-  $('stats').textContent=`共 ${s.total} 条记忆，${s.vectors} 条向量，模型 ${s.model}，向量${s.vector_ready?'就绪':'加载中'}；智能体：`+s.agents.map(a=>`${a.agent}(${a.count})`).join('、');
-  list();}catch(e){$('msg').textContent='连接失败：'+e.message+'（密钥对吗？）'}}
-function esc(s){return s.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
-const displayed = new Map();
-function render(ms){displayed.clear();ms.forEach(m=>displayed.set(m.id,m));$('list').innerHTML=ms.length?ms.map(m=>`<div class="mem">
-  <div>${esc(m.content)}</div>
-  <div class="meta">#${m.id} · ${esc(m.agent)} · ${new Date(m.created_at*1000).toLocaleString()} ${m.vector_distance!==undefined?'· 向量距离 '+m.vector_distance:''}</div>
-  <div>${(m.tags||[]).map(t=>`<span class="tag">${esc(t)}</span>`).join('')}</div>
-  <div style="margin-top:6px"><button class="ghost" onclick="editMem(${m.id})">编辑</button> <button class="ghost" onclick="historyMem(${m.id})">历史版本</button>
-  <button class="danger" onclick="delMem(${m.id})">删除</button></div></div>`).join(''):'<p>没有记忆</p>'}
-async function list(){try{render((await api('/memory/list?limit=50')).memories)}catch(e){$('msg').textContent=e.message}}
-async function search(){const q=$('q').value.trim();if(!q)return list();
-  try{render((await api('/memory/search?limit=50&q='+encodeURIComponent(q))).memories)}catch(e){$('msg').textContent=e.message}}
-async function writeMem(){try{await api('/memory/write',{method:'POST',body:JSON.stringify({
-  agent:$('agent').value||'admin',content:$('content').value,
-  tags:$('tags').value.split(',').map(s=>s.trim()).filter(Boolean)})});
-  $('content').value='';init();}catch(e){$('msg').textContent=e.message}}
-async function delMem(id){if(!confirm('删除记忆 #'+id+'？'))return;
-  try{await api('/memory/delete',{method:'POST',body:JSON.stringify({id})});init();}catch(e){$('msg').textContent=e.message}}
-async function editMem(id){const m=displayed.get(id);const c=prompt('新内容（留空取消）',m.content);if(!c)return;
-  try{await api('/memory/update',{method:'POST',body:JSON.stringify({id,content:c,expected_revision:m.revision})});init();}catch(e){$('msg').textContent=e.message}}
-async function historyMem(id){
-  try {
-    const current=displayed.get(id);
-    const {versions}=await api('/memory/history?id='+id);
-    if(!versions.length){$('msg').textContent='暂无历史版本';return;}
-    const dialog=document.createElement('dialog');
-    const close=document.createElement('button');
-    close.textContent='关闭';
-    close.onclick=()=>dialog.close();
-    dialog.append(close);
-    dialog.addEventListener('close',()=>dialog.remove());
-    for(const version of versions){
-      const text=document.createElement('p');
-      text.textContent=new Date(version.archived_at*1000).toLocaleString()+' · '+version.content;
-      const restore=document.createElement('button');
-      restore.textContent='恢复此版本';
-      restore.onclick=async()=>{
-        if(!confirm('恢复这条记忆的正文和标签？'))return;
-        try{
-          await api('/memory/update',{method:'POST',body:JSON.stringify({
-            id,content:version.content,tags:version.tags,expected_revision:current.revision
-          })});
-          dialog.close();
-          init();
-        }catch(e){dialog.close();$('msg').textContent=e.message;}
-      };
-      dialog.append(text,restore);
-    }
-    document.body.append(dialog);
-    dialog.showModal();
-  }catch(e){$('msg').textContent=e.message;}
+:root{color-scheme:light;--ink:#172923;--muted:#52655e;--line:#dbe5df;--paper:#fff;--bg:#f4f7f3;--accent:#11634c;--pale:#e5f2eb;--danger:#a02d35}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
+button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #64a98c;outline-offset:2px}
+header{background:#183b31;color:white}.header,main{max-width:1120px;margin:auto;padding:0 28px}
+.header{min-height:70px;display:flex;align-items:center;justify-content:space-between;gap:16px}
+.brand{display:flex;align-items:center;gap:12px;font-weight:700;letter-spacing:.03em}.mark{display:grid;place-items:center;width:34px;height:34px;border:1px solid #75a998;border-radius:10px;color:#c7ecd8}
+.header button{color:#fff;border-color:#689184;background:transparent}.header-actions{display:flex;align-items:center;gap:12px}.state{font-size:13px;color:#def3e8}
+main{padding-top:34px;padding-bottom:48px}
+.hero{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:22px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,5vw,40px);line-height:1.18;letter-spacing:-.04em}h2{font-size:20px}h3{font-size:15px}
+.stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:24px}
+.stat,.panel{background:var(--paper);border:1px solid var(--line);border-radius:16px}
+.stat{padding:14px 18px}.stat span{display:block;color:var(--muted);font-size:13px}.stat strong{font-size:25px;font-variant-numeric:tabular-nums}.stat small{display:block;color:var(--muted);overflow-wrap:anywhere}
+.panel{padding:20px}.toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,190px) auto auto;gap:8px;margin:14px 0}
+input,select,textarea{width:100%;min-width:0;border:1px solid #b9ccc1;border-radius:9px;color:var(--ink);background:white;padding:8px 11px}textarea{resize:vertical;min-height:155px}
+button{border:1px solid var(--line);border-radius:9px;background:white;color:var(--ink);padding:7px 12px;min-height:39px}
+button:hover:not(:disabled){background:var(--pale)}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button.primary:hover:not(:disabled){background:#0d503d}
+button.danger{color:var(--danger)}button.remove{background:var(--danger);color:white}button.remove:hover:not(:disabled){background:#85212a}
+.muted,.meta{color:var(--muted);font-size:13px}.meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.agent{color:#165843;font-weight:650}.memory{border-top:1px solid var(--line);padding:16px 0;display:grid;gap:8px}.memory-body,.version-body{white-space:pre-wrap;overflow-wrap:anywhere}
+.tags,.actions,.footer{display:flex;flex-wrap:wrap;gap:7px}.tag{background:var(--pale);color:#225b48;border-radius:999px;padding:2px 9px;font-size:12px;overflow-wrap:anywhere}
+.actions button{font-size:13px}.footer{justify-content:flex-end;align-items:center;border-top:1px solid var(--line);padding-top:12px}
+#notice:not(:empty){margin:0 0 14px;padding:9px 12px;border-radius:9px;background:var(--pale)}#notice.error,#dialogError{color:var(--danger)}#notice.error{background:#fcebec}
+.empty{text-align:center;padding:32px 12px;color:var(--muted)}
+dialog{width:min(620px,calc(100% - 28px));max-height:85dvh;border:1px solid var(--line);border-radius:16px;color:var(--ink);padding:22px}dialog::backdrop{background:#122a2377}
+.dialog-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:15px}label{display:grid;gap:4px;font-weight:600;margin-bottom:12px}label.inline{display:flex;align-items:center;font-weight:400}label.inline input{width:auto}
+.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:15px}.version{border-top:1px solid var(--line);padding:12px 0;display:grid;gap:7px}.version button{justify-self:start}
+[hidden]{display:none!important}
+@media(max-width:640px){.header,main{padding-left:14px;padding-right:14px}.hero{align-items:flex-start}.stats{gap:6px}.stat,.panel{padding:11px}.stat strong{font-size:19px}.toolbar{grid-template-columns:1fr auto auto}.toolbar input{grid-column:1/-1}.header-actions{gap:5px}.state{font-size:12px}}
+</style>
+</head>
+<body>
+<header><div class="header">
+  <div class="brand"><span class="mark" aria-hidden="true">◇</span> Hahah</div>
+  <div class="header-actions"><span id="state" class="state">未连接</span><button id="connection" type="button">连接设置</button></div>
+</div></header>
+<main>
+  <div class="hero"><h1>共享记忆库</h1><button id="add" class="primary" type="button" disabled>＋ 新建记忆</button></div>
+  <section class="stats" aria-label="记忆库统计">
+    <div class="stat"><span>记忆总数</span><strong id="total">—</strong></div>
+    <div class="stat"><span>向量索引</span><strong id="vectors">—</strong><small id="model"></small></div>
+    <div class="stat"><span>来源 Agent</span><strong id="agents">—</strong></div>
+  </section>
+  <div id="notice" role="status" aria-live="polite"></div>
+  <section class="panel" aria-labelledby="listTitle">
+    <h2 id="listTitle">记忆列表</h2>
+    <form class="toolbar" id="searchForm">
+      <input id="query" type="search" aria-label="搜索记忆" placeholder="按关键词或语义搜索">
+      <select id="filter" aria-label="按 Agent 筛选"><option value="">全部 Agent</option></select>
+      <button id="search" class="primary">搜索</button><button id="clear" type="button">清除</button>
+    </form>
+    <p id="summary" class="muted" aria-live="polite"></p>
+    <div id="results"><p class="empty">连接后即可查看和管理记忆。</p></div>
+    <div id="pagination" class="footer" hidden>
+      <button id="previous" type="button">上一页</button><span id="page" class="muted"></span><button id="next" type="button">下一页</button>
+    </div>
+  </section>
+</main>
+<dialog id="dialog" aria-labelledby="dialogTitle">
+  <div class="dialog-head"><h2 id="dialogTitle"></h2><button id="close" type="button">关闭</button></div>
+  <div id="dialogBody"></div><p id="dialogError" role="alert"></p>
+</dialog>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const dateFormat = new Intl.DateTimeFormat("zh-CN", {dateStyle: "medium", timeStyle: "short"});
+const pageSize = 12;
+let key = localStorage.getItem("memkey") || "";
+let connected = false;
+let offset = 0;
+let appliedQuery = "";
+let requestNumber = 0;
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  if (className) node.className = className;
+  return node;
 }
-</script></body></html>
+function button(text, action, style) {
+  const node = element("button", text, style);
+  node.type = "button";
+  node.addEventListener("click", action);
+  return node;
+}
+function notice(text, error = false) {
+  $("notice").textContent = text;
+  $("notice").classList.toggle("error", error);
+}
+async function api(path, payload, credential = key) {
+  const response = await fetch("/memory/" + path, {
+    method: payload === undefined ? "GET" : "POST",
+    headers: {"Authorization": "Bearer " + credential, "Content-Type": "application/json"},
+    body: payload === undefined ? undefined : JSON.stringify(payload)
+  });
+  if (response.status === 401) throw new Error("密钥无效，请检查连接设置。");
+  if (response.status === 409) throw new Error("这条记忆已被更新，请关闭窗口并刷新列表后重试。");
+  const data = await response.json();
+  if (!response.ok || data.ok === false) throw new Error(data.error || "请求失败");
+  return data;
+}
+function setStats(stats) {
+  $("total").textContent = stats.total;
+  $("vectors").textContent = stats.vectors;
+  $("model").textContent = stats.vector_ready ? stats.model : "向量加载中";
+  $("agents").textContent = stats.agents.length;
+  const filter = $("filter");
+  const selected = filter.value;
+  filter.replaceChildren(new Option("全部 Agent", ""));
+  for (const agent of stats.agents) filter.add(new Option(agent.agent + " (" + agent.count + ")", agent.agent));
+  filter.value = [...filter.options].some(option => option.value === selected) ? selected : "";
+}
+function showDialog(title, body) {
+  $("dialogTitle").textContent = title;
+  $("dialogBody").replaceChildren(body);
+  $("dialogError").textContent = "";
+  if (!$("dialog").open) $("dialog").showModal();
+}
+function field(title, input) {
+  const label = element("label");
+  label.append(element("span", title), input);
+  return label;
+}
+function submitForm(form, text, action, style = "primary") {
+  const save = element("button", text, style);
+  const actions = element("div", null, "dialog-actions");
+  actions.append(button("取消", () => $("dialog").close()), save);
+  form.append(actions);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    $("dialogError").textContent = "";
+    save.disabled = true;
+    try { await action(); }
+    catch (error) { $("dialogError").textContent = error.message; }
+    finally { save.disabled = false; }
+  });
+}
+async function connect(credential) {
+  const stats = await api("stats", undefined, credential);
+  key = credential;
+  connected = true;
+  $("state").textContent = "已连接";
+  $("add").disabled = false;
+  setStats(stats);
+  await refresh();
+}
+function connectionDialog() {
+  const form = element("form");
+  const input = element("input");
+  input.type = "password";
+  input.autocomplete = "off";
+  input.required = true;
+  input.value = key;
+  const remember = element("input");
+  remember.type = "checkbox";
+  remember.checked = Boolean(localStorage.getItem("memkey"));
+  const label = element("label", null, "inline");
+  label.append(remember, "在此浏览器记住密钥");
+  form.append(field("API 密钥", input), label);
+  submitForm(form, "连接", async () => {
+    await connect(input.value.trim());
+    if (remember.checked) localStorage.setItem("memkey", key);
+    else localStorage.removeItem("memkey");
+    $("dialog").close();
+    notice("连接成功。");
+  });
+  showDialog("连接设置", form);
+}
+function memoryCard(memory) {
+  const card = element("article", null, "memory");
+  const meta = element("div", null, "meta");
+  meta.append(element("span", "#" + memory.id), element("span", memory.agent, "agent"),
+    element("span", dateFormat.format(memory.updated_at * 1000)));
+  if (memory.pinned) meta.append(element("span", "置顶", "tag"));
+  const tags = element("div", null, "tags");
+  for (const tag of memory.tags) tags.append(element("span", tag, "tag"));
+  const actions = element("div", null, "actions");
+  actions.append(button("编辑", () => editor(memory)), button("历史版本", () => history(memory)),
+    button("删除", () => erase(memory), "danger"));
+  card.append(meta, element("p", memory.content, "memory-body"));
+  if (tags.childElementCount) card.append(tags);
+  card.append(actions);
+  return card;
+}
+async function refresh() {
+  if (!connected) return;
+  const request = ++requestNumber;
+  const scrolling = !appliedQuery;
+  const params = new URLSearchParams({limit: scrolling ? pageSize + 1 : 50});
+  if (scrolling) params.set("offset", offset);
+  else params.set("q", appliedQuery);
+  if ($("filter").value) params.set("agent", $("filter").value);
+  $("summary").textContent = "正在加载…";
+  try {
+    const {memories} = await api((scrolling ? "list?" : "search?") + params);
+    if (request !== requestNumber) return;
+    if (scrolling && offset > 0 && !memories.length) {
+      offset = Math.max(0, offset - pageSize);
+      return refresh();
+    }
+    const visible = scrolling ? memories.slice(0, pageSize) : memories;
+    $("results").replaceChildren(...visible.map(memoryCard));
+    if (!visible.length) $("results").append(element("p", "没有符合条件的记忆。", "empty"));
+    $("summary").textContent = appliedQuery ? "搜索结果 · " + visible.length + " 条" : "";
+    $("pagination").hidden = !scrolling || (!offset && memories.length <= pageSize);
+    $("page").textContent = "第 " + (offset / pageSize + 1) + " 页";
+    $("previous").disabled = offset === 0;
+    $("next").disabled = memories.length <= pageSize;
+  } catch (error) {
+    if (request !== requestNumber) return;
+    $("summary").textContent = "";
+    $("pagination").hidden = true;
+    $("results").replaceChildren(element("p", error.message, "empty"));
+  }
+}
+async function saved(message) {
+  $("dialog").close();
+  notice(message);
+  try { setStats(await api("stats")); }
+  catch (error) { notice(message + " 统计刷新失败。", true); }
+  await refresh();
+}
+function editor(memory) {
+  const form = element("form");
+  const content = element("textarea");
+  content.required = true;
+  content.maxLength = 20000;
+  content.value = memory?.content || "";
+  const tags = element("input");
+  tags.value = memory?.tags.join("，") || "";
+  tags.placeholder = "多个标签可用逗号分隔";
+  const agent = element("input");
+  agent.maxLength = 64;
+  agent.value = $("filter").value || "admin";
+  if (!memory) form.append(field("来源 Agent", agent));
+  form.append(field("记忆内容", content), field("标签", tags));
+  submitForm(form, "保存", async () => {
+    const payload = {content: content.value.trim(), tags: tags.value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean)};
+    if (!payload.content) throw new Error("请输入记忆内容。");
+    if (memory) {
+      await api("update", {...payload, id: memory.id, expected_revision: memory.revision});
+      await saved("记忆已更新。");
+    } else {
+      const result = await api("write", {...payload, agent: agent.value.trim() || "admin"});
+      await saved(result.duplicate ? "这条记忆已存在。" : "记忆已写入。");
+    }
+  });
+  showDialog(memory ? "编辑记忆 #" + memory.id : "新建记忆", form);
+}
+function erase(memory) {
+  const form = element("form");
+  form.append(element("p", "确定删除记忆 #" + memory.id + "？"));
+  submitForm(form, "删除记忆", async () => {
+    await api("delete", {id: memory.id});
+    await saved("记忆已删除。");
+  }, "remove");
+  showDialog("删除记忆", form);
+}
+async function history(memory) {
+  const body = element("div", "正在读取历史版本…");
+  showDialog("历史版本 #" + memory.id, body);
+  try {
+    const {versions} = await api("history?id=" + memory.id);
+    body.replaceChildren();
+    if (!versions.length) body.append(element("p", "这条记忆还没有历史版本。", "empty"));
+    for (const version of versions) {
+      const entry = element("section", null, "version");
+      entry.append(element("h3", dateFormat.format(version.archived_at * 1000)),
+        element("p", version.content, "version-body"),
+        button("恢复此版本", () => restore(memory, version)));
+      body.append(entry);
+    }
+  } catch (error) { body.textContent = error.message; }
+}
+function restore(memory, version) {
+  const form = element("form");
+  form.append(element("p", "恢复此版本的正文和标签，当前内容会保留在历史中。"),
+    element("p", version.content, "version-body"));
+  submitForm(form, "确认恢复", async () => {
+    await api("update", {id: memory.id, content: version.content, tags: version.tags, expected_revision: memory.revision});
+    await saved("已恢复历史版本。");
+  });
+  showDialog("恢复历史版本", form);
+}
+function applySearch(event) {
+  event?.preventDefault();
+  if (!connected) { connectionDialog(); return; }
+  appliedQuery = $("query").value.trim();
+  offset = 0;
+  refresh();
+}
+$("searchForm").addEventListener("submit", applySearch);
+$("filter").addEventListener("change", applySearch);
+$("clear").onclick = () => { $("query").value = ""; $("filter").value = ""; applySearch(); };
+$("connection").onclick = connectionDialog;
+$("close").onclick = () => $("dialog").close();
+$("add").onclick = () => editor();
+$("previous").onclick = () => { offset = Math.max(0, offset - pageSize); refresh(); };
+$("next").onclick = () => { offset += pageSize; refresh(); };
+if (key) connect(key).catch(error => notice(error.message, true));
+</script>
+</body>
+</html>
