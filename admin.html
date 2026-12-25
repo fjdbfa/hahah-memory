@@ -1088,7 +1088,7 @@
         n
           ? `<svg width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="${icons[n]}"/></svg>`
           : "";
-      const logo = `<div class="brand row"><svg width="32" height="34" viewBox="0 0 32 34" aria-hidden="true"><path d="M1 24l15-8 15 8-15 8Z" fill="#a49afa"/><path d="M1 17l15-8 15 8-15 8Z" fill="#8066fc"/><path d="M1 10l15-8 15 8-15 8Z" fill="#5840e1"/><path d="M10 10l6-3 6 3-6 3Z" fill="white"/></svg><span>Hahah <em>Memory</em></span><small>V5</small></div>`;
+      const logo = `<div class="brand row"><svg width="32" height="34" viewBox="0 0 32 34" aria-hidden="true"><path d="M1 24l15-8 15 8-15 8Z" fill="#a49afa"/><path d="M1 17l15-8 15 8-15 8Z" fill="#8066fc"/><path d="M1 10l15-8 15 8-15 8Z" fill="#5840e1"/><path d="M10 10l6-3 6 3-6 3Z" fill="white"/></svg><span>Hahah <em>Memory</em></span><small>V5.1</small></div>`;
       const btn = (a, label, icon = "", cls = "btn", value = "") =>
         `<button type="button" data-act="${a}" data-v="${esc(value)}" class="${cls}" title="${esc(label)}" aria-label="${esc(label)}">${ico(icon)}${cls.split(" ").includes("icon") ? "" : esc(label)}</button>`;
       const hues = ["#7964ef", "#24ae99", "#e9a03c", "#5593e7", "#da7397", "#9671d1", "#e88459", "#73a53d"];
@@ -1101,7 +1101,8 @@
         agents: ["来源 Agent", "users"],
         graph: ["记忆图谱", "network"],
         analytics: ["数据分析", "chart"],
-        report: ["整理报告", "check"],
+        organization: ["自动整理", "refresh"],
+        report: ["相似对照", "check"],
         trash: ["回收站", "trash"],
         guide: ["接入指南", "plug"],
       };
@@ -1248,7 +1249,7 @@
           `<button data-act="view" data-v="${k}" class="${k === view && !(k === "mem" && filter.project) ? "active" : ""}">${ico(views[k][1], 18)}${views[k][0]}<span class="num">${k === "mem" ? stats.total : k === "public" ? stats.public_count : ""}</span></button>`;
         $("aside").innerHTML =
           `${logo}<nav><div class="section">记忆库</div>${["mem", "public", "projects", "agents"].map(navBtn).join("")}
- <div class="section">洞察</div>${["graph", "analytics", "report"].map(navBtn).join("")}
+ <div class="section">洞察</div>${["organization", "graph", "analytics", "report"].map(navBtn).join("")}
  ${projects.length ? '<div class="section">最近项目</div>' : ""}
  ${projects
    .slice(0, 5)
@@ -1365,7 +1366,7 @@
             return;
           }
           let data = {};
-          if (["trash", "graph", "analytics", "report"].includes(view))
+          if (["organization", "trash", "graph", "analytics", "report"].includes(view))
             data = await api(
               view === "report"
                 ? "consolidation-report"
@@ -1424,7 +1425,7 @@
  <hr><div class="details">
  ${prop("folder", "所属项目", r.project ? btn("project", r.project, "", "link", r.project) : "未指定")}
  ${prop("bars", "重要度", `<div class="row"><div class="meter"><i style="width:${imp}%"></i></div>${imp}%</div>`)}
- ${prop("eye", "被引用", r.access_count + " 次")}
+ ${prop("eye", "被引用", r.access_count + " 次")} ${r.value_score != null ? prop("bars", "整理价值分", r.value_score + " / 100") : ""} ${r.classification && !r.project ? prop("folder", "自动分类", esc(r.classification)) : ""} ${r.auto_tags?.length ? prop("list", "检索标签", esc(r.auto_tags.join(" · "))) : ""} ${r.organization === "disputed" ? prop("check", "状态", "存在争议 · 已降权") : ""}
  ${r.score != null ? prop("search", "相关度", r.score) : ""}
  ${prop("time", "创建时间", stamp(r.created_at))}${prop("refresh", "最后更新", stamp(r.updated_at))}
  ${r.expires_at ? prop("time", "到期时间", stamp(r.expires_at)) : ""}
@@ -1460,9 +1461,119 @@
       }
 
       let current, config, graphData, graphFocus;
+      function organizationPanel(d) {
+        const stateNames = {
+          active: "正常",
+          merged: "自动归并",
+          replaced: "旧值归档",
+          cold: "低分归档",
+          expired: "已过期",
+          disputed: "存在争议",
+        };
+        const jobs = {
+          startup: "首次整理",
+          manual: "立即整理",
+          hourly: "每小时整理",
+          backup: "快照备份",
+          night: "相似与冲突",
+          score: "价值评分",
+          weekly: "项目摘要",
+          monthly: "全库整理",
+        };
+        const status = { success: "完成", failed: "已回滚", undone: "已撤回" };
+        const count = (k) => d.counts[k] || 0;
+        const pct = (n) => (d.total ? ((100 * n) / d.total).toFixed(1) + "%" : "—");
+        const panel = `<div class="stack">
+ <div class="card pad">
+ <div class="between wrap"><div><h2>${d.running ? "正在整理" : d.policy.enabled ? "自动整理已开启" : "自动整理已暂停"}</h2>
+ <p class="muted">本地规则与向量模型 · 北京时间 · 批次 #${d.batch}</p></div>
+ <div class="wrap">${d.can_undo ? btn("undoJob", "撤回最近一轮", "refresh") : ""}${btn("settings", "整理策略", "list")}</div></div>
+ <hr><div class="wrap">${["每小时 · 整理记忆", "02:00 · 备份", "02:10 · 相似与冲突", "03:00 · 价值评分", "周日 04:00 · 项目摘要", "每月 1 日 05:00 · 全库整理"].map((x) => `<span class="tag">${x}</span>`).join("")}</div>
+ </div>
+ ${metrics([
+   ["已评估", d.total],
+   ["无争议占比", pct(d.total - count("disputed"))],
+   ["已归并", count("merged")],
+   ["已归档", count("cold") + count("expired") + count("replaced")],
+ ])}
+ <div class="card pad"><h2>项目摘要</h2><p class="muted">从有效的项目共享记忆中抽取代表片段。点击项目可查看原始记录。</p><hr>
+ ${
+   Object.entries(
+     d.briefs.reduce((groups, item) => {
+       (groups[item.project] ??= []).push(item);
+       return groups;
+     }, Object.create(null)),
+   )
+     .map(
+       (
+         [p, items],
+         i,
+       ) => `<details class="item" ${i === 0 ? "open" : ""}><summary style="cursor:pointer"><b>${esc(p)}</b> · ${items.length} 条</summary>
+ ${items.map((x) => `<p class="full"><small>#${x.mid}</small>　${esc(x.excerpt)}</p>`).join("")}${btn("project", "进入项目", "arrow", "link", p)}</details>`,
+     )
+     .join("") || "暂无项目摘录"
+ }
+ </div>
+ <div class="card pad"><h2>整理结果</h2><p class="muted">归并率 ${pct(count("merged"))} · 争议 ${count("disputed")} 条。相似提示不等于重复，原始内容始终保留。</p><hr>
+ ${d.changes.map((x) => `<div class="item between wrap"><b>#${x.mid} ${x.target ? " → #" + x.target : ""}</b><span class="tag">${x.state === "active" ? "相近 #" + x.similar : stateNames[x.state]}</span><small>价值分 ${x.value}</small></div>`).join("") || "本轮没有发现需归并或归档的记录。"}
+ </div>
+ <div class="card pad"><h2>最近运行</h2><hr>${
+   d.events
+     .map((e) => {
+       const s = JSON.parse(e.summary);
+       return `<div class="between item wrap"><div><b>${jobs[e.job] || esc(e.job)}</b>　<small>${stamp(e.started)} · #${e.id}</small>
+ <p class="small">${s.error ? esc(s.error) : e.job === "backup" ? "已校验数据库快照" : "归并 " + (s.merged || 0) + " · 争议 " + (s.disputed || 0) + " · 摘录 " + (s.excerpts || 0)}</p></div><span class="pill ${e.status === "success" ? "public" : "session"}">${status[e.status]}</span></div>`;
+     })
+     .join("") || "暂无运行记录"
+ }</div></div>`;
+        return (
+          heading(
+            btn("refresh", "刷新", "refresh") +
+              (d.policy.enabled ? btn("runJob", "立即整理", "check", "btn primary") : ""),
+          ) + panel
+        );
+      }
+
+      function organizationSettings(policy) {
+        const toggle = (name, label) =>
+          `<label class="row"><input type="checkbox" name="${name}" ${policy[name] ? "checked" : ""}>${label}</label>`;
+        popup(
+          "整理策略",
+          `<form class="stack" id="settingsForm">
+ ${toggle("enabled", "开启自动整理")}${toggle("merge_enabled", "自动归并等价记忆与明确标注的单值配置")}${toggle("archive_enabled", "自动归档连续低分记忆")}
+ <label>连续低于 20 分的观察天数<input name="archive_days" type="number" step="1" min="30" max="3650" required value="${policy.archive_days}"></label>
+ <p class="muted">公共、置顶、重要度不低于 85% 或带 keep 标签的记忆不自动归档。暂停会保留现有整理结果，定期备份不受影响。</p>
+ <button class="btn primary">保存策略</button></form>`,
+        );
+        $("#settingsForm").onsubmit = async (event) => {
+          event.preventDefault();
+          const f = event.target.elements;
+          const submit = event.target.querySelector("button");
+          submit.disabled = true;
+          try {
+            await api("organization-config", {
+              enabled: f.enabled.checked,
+              merge_enabled: f.merge_enabled.checked,
+              archive_enabled: f.archive_enabled.checked,
+              archive_days: Number(f.archive_days.value),
+            });
+            modal.close();
+            await refresh(true);
+          } catch (error) {
+            notify(error.message);
+          } finally {
+            submit.disabled = false;
+          }
+        };
+      }
+
       function other(d) {
         current = d;
         const el = $("#body");
+        if (view === "organization") {
+          el.innerHTML = organizationPanel(d);
+          return;
+        }
         if (view === "projects" || view === "agents") {
           const isP = view === "projects",
             items = isP ? projects : agents;
@@ -1964,6 +2075,20 @@
             );
             break;
           }
+
+          case "settings":
+            return organizationSettings(current.policy);
+          case "runJob":
+            await api("organization-run", {});
+            notify("整理完成");
+            return refresh(true);
+          case "undoJob":
+            return confirmAction(
+              "撤回最近一轮",
+              "将退回上一批整理结果，并暂停后续自动整理。原有记忆和人工编辑不会被覆盖。",
+              () => api("organization-undo", { batch: current.batch }),
+              "撤回并暂停",
+            );
           case "compare": {
             const ids = current.near_duplicate_pairs[v].ids;
             let found = [];

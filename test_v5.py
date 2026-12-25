@@ -94,11 +94,13 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
             return data
         return json.loads(data)
 
-    def rpc(method, params={}, who="writer-a"):
-        return req("mcp", dict(jsonrpc="2.0", id=1, method=method, params=params), who)["result"]
+    def rpc(method, params=None, who="writer-a"):
+        if params is None:
+            params = {}
+        return req("mcp", {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, who)["result"]
 
     def tool(name, who="writer-a", status=200, **d):
-        rsp = rpc("tools/call", dict(name="memory_" + name, arguments=d), who)
+        rsp = rpc("tools/call", {"name": "memory_" + name, "arguments": d}, who)
         out = json.loads(rsp["content"][0]["text"])
         assert out.get("status", 200) == status, (name, out.get("error"), out.get("status"))
         return out
@@ -106,7 +108,7 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert req("stats")["total"] == 92
     req("stats", who="invalid", status=401)
     assert b"V5" in req("admin", who="invalid")
-    assert rpc("initialize")["serverInfo"]["version"] == "5.0.0"
+    assert rpc("initialize")["serverInfo"]["version"] == "5.1.0"
     assert len(rpc("tools/list")["tools"]) == 12
     assert len(rpc("tools/list", who="legacy")["tools"]) == 6
     for p in ("analytics", "graph", "trash", "consolidation-report", "projects"):
@@ -175,7 +177,7 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert len(set(ids)) == 1
     print("PASS long text + concurrent dedup", flush=True)
     snap = req("export")
-    broken = dict(snap, memories=snap["memories"] + [dict(content="", id=9999)])
+    broken = dict(snap, memories=snap["memories"] + [{"content": "", "id": 9999}])
     req("import", broken, status=400)
     assert req("export")["memories"] == snap["memories"]
     m.DB = m.BASE / "restore.db"
@@ -189,6 +191,22 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     for field in ("memories", "versions"):
         assert restored[field] == snap[field], (field, len(restored[field]), len(snap[field]))
     print("PASS full JSON round trip including versions and tombstones", resp, flush=True)
+    # 暂时关闭向量服务，验证新写入可通过关键词找到，恢复后补齐向量。
+    m._embed_ready.clear()
+    fallback = tool("write", content="降级检索测试-portal", project="demo")["memory"]
+    keyword = tool("search", q="降级检索测试", project="demo")
+    assert not keyword["vector_ready"] and keyword["memories"][0]["id"] == fallback["id"]
+    m._embed_ready.set()
+    m.backfill()
+    assert req("stats")["vectors"] == req("stats")["total"]
+    req("organization", who="writer-a", status=403)
+    req("organization-run", {}, who="writer-b", status=403)
+    batch = req("organization-run", {})["batch"]
+    assert req("organization")["batch"] == batch
+    assert tool("context", project="demo")["project_summary"]
+    req("organization-undo", {"batch": batch})
+    assert not req("organization")["policy"]["enabled"]
+    print("PASS model fallback, reindex, admin API, project summary and undo", flush=True)
     s.shutdown()
     s.server_close()
     print("ALL OK free bytes", shutil.disk_usage(stage.base).free, flush=True)

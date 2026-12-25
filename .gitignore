@@ -26,3 +26,8 @@ pre-v5/
 *.tar.gz
 *.zip
 .ruff_cache/
+organization-backups/
+pre-v51/
+ui-backups/
+*.v51-next
+*.v50-fallback

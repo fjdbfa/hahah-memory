@@ -4,6 +4,7 @@ import collections
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -17,6 +18,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import memory_jobs as jobs
+import memory_policy as policy
+
+LOGGER = logging.getLogger("memory.service")
+MAINTENANCE_SECONDS = 3600
 import sqlite_vec
 
 BASE = Path(__file__).resolve().parent
@@ -114,6 +120,13 @@ def create_base(c):
 
 
 def migrate():
+    """保留已有版本迁移步骤，单独初始化可撤销的整理状态表。"""
+    migrate_base()
+    with closing(db()) as connection:
+        jobs.initialize(connection)
+
+
+def migrate_base():
     # 旧库升级前应备份，迁移保留原始行、主键和历史快照。
     with closing(db()) as c, c:
         c.execute("PRAGMA journal_mode=WAL")
@@ -183,9 +196,16 @@ def row_out(r):
 
 
 def embed(texts):
-    require(_embed_ready.is_set(), "模型尚未就绪", 503)
+    """本地推理失败时仅停用向量召回，FTS 和记忆写入仍可使用。"""
+    if not _embed_ready.is_set():
+        return []
     with _infer:
-        return [struct.pack("<512f", *v) for v in _model.embed(texts, batch_size=16)]
+        try:
+            return [policy.VECTOR.pack(*v) for v in _model.embed(texts, batch_size=16)]
+        except (ValueError, RuntimeError, OSError, struct.error, TypeError) as error:
+            _embed_ready.clear()
+            LOGGER.error("向量推理已降级 error_type=%s", type(error).__name__)
+            return []
 
 
 def encode(row):
@@ -208,6 +228,9 @@ def clear_index(c, mid):
 
 def index(c, mid, vectors):
     clear_index(c, mid)
+    if not vectors:
+        # 正文更新后不可继续使用旧向量。维护任务按缺失索引补算。
+        return
     c.execute("INSERT INTO vec_mem(rowid,embedding) VALUES(?,?)", (mid, vectors[0]))
     for pos, v in enumerate(vectors[1:]):
         cid = c.execute("INSERT INTO chunks(mid,pos) VALUES(?,?)", (mid, pos)).lastrowid
@@ -222,6 +245,8 @@ def backfill():
            (v.rowid IS NULL OR i.mid IS NULL OR i.generation<>m.generation)""").fetchall()
         for row in missing:
             vectors = encode(row)
+            if not vectors:
+                break
             with c:
                 c.execute("BEGIN IMMEDIATE")
                 if c.execute(
@@ -231,16 +256,33 @@ def backfill():
                     index(c, row["id"], vectors)
 
 
-def init():
-    global _model
-    migrate()
-    from fastembed import TextEmbedding
+organizer = jobs.Organizer(db, BASE, suggest)
 
-    _model = TextEmbedding(
-        model_name=MODEL_NAME, cache_dir=str(BASE / "models"), threads=2, local_files_only=True
-    )
+
+def init():
+    """先准备数据库和整理器，再尝试加载本地模型。"""
+    global organizer
+    organizer = jobs.Organizer(db, BASE, suggest)
+    migrate()
+    if load_encoder():
+        backfill()
+
+
+def load_encoder() -> bool:
+    """仅允许本地模型；加载失败时由维护任务重试，不向第三方发送原文。"""
+    global _model
+    try:
+        from fastembed import TextEmbedding
+
+        _model = TextEmbedding(
+            model_name=MODEL_NAME, cache_dir=str(BASE / "models"), threads=2, local_files_only=True
+        )
+    except (ImportError, ValueError, RuntimeError, OSError, TypeError) as error:
+        _embed_ready.clear()
+        LOGGER.error("本地模型加载失败，使用关键词检索 error_type=%s", type(error).__name__)
+        return False
     _embed_ready.set()
-    backfill()
+    return True
 
 
 def identity(token):
@@ -265,7 +307,7 @@ class Principal:
         p = normalize_project(d.get("project"))
         sid = str(d.get("session_id") or "")
         require(not p or self.allowed(p), "项目未授权", 403)
-        cond = [ACTIVE]
+        cond = [ACTIVE, jobs.VISIBLE]
         args = []
         if not self.admin:
             grants = ["m.layer='public'"]
@@ -296,8 +338,9 @@ class Principal:
             cond.append("m.layer=?")
             args.append(d["layer"])
         if d.get("tag"):
-            cond.append("instr(','||m.tags||',', ','||?||',')>0")
-            args.append(d["tag"])
+            cond.append("""(instr(','||m.tags||',', ','||?||',')>0 OR EXISTS
+                (SELECT 1 FROM org_live a,json_each(a.labels) j WHERE a.mid=m.id AND j.value=?))""")
+            args.extend((d["tag"], d["tag"].casefold()))
         return " AND ".join(cond), args
 
     def own(self, c, d, deleted=0):
@@ -393,7 +436,8 @@ def search(c, user, d):
             )
         )
     kw = {mid: i for i, mid in enumerate(dict.fromkeys(hits), 1)}
-    ranked = near(c, embed([q])[0], cond, args)
+    query_vectors = embed([q])
+    ranked = near(c, query_vectors[0], cond, args) if query_vectors else []
     vd = {mid: (i, dist) for i, (mid, dist) in enumerate(ranked, 1) if dist <= MAX_DISTANCE}
     ids = list(set(kw) | set(vd))
     scored = []
@@ -415,6 +459,9 @@ def search(c, user, d):
                 score *= 1.6
             item["score"] = round(score, 7)
             scored.append(item)
+    jobs.enrich(c, scored)
+    for item in scored:
+        item["score"] = round(item["score"] * policy.ranking_factor(item), 7)
     scored.sort(key=lambda x: (x["score"], x["id"]), reverse=True)
     normal = [x for x in scored if x["layer"] != "public"]
     public = [x for x in scored if x["layer"] == "public"]
@@ -422,16 +469,17 @@ def search(c, user, d):
     out = bounded(normal + public[:cap], limit, budget)
     if out:
         with c:
+            jobs.record_access(c, user.name, out)
             c.executemany(
                 "UPDATE memories SET access_count=access_count+1,last_accessed_at=unixepoch() WHERE id=? AND generation=?",
                 [(x["id"], x["generation"]) for x in out],
             )
-    return dict(ok=True, count=len(out), vector_ready=True, memories=out)
+    return {"ok": True, "count": len(out), "vector_ready": _embed_ready.is_set(), "memories": out}
 
 
 def listing(c, user, d, context=False):
     cond, args = user.scope(d)
-    if d.get("project") and not context and not d.get("layer") == "public":
+    if d.get("project") and not context and d.get("layer") != "public":
         cond += " AND m.layer<>'public'"
     if d.get("layer") == "session" and d.get("session_id"):
         cond += " AND m.session_id=?"
@@ -440,7 +488,7 @@ def listing(c, user, d, context=False):
     offset = max(0, int(d.get("offset", 0)))
 
     def fetch(extra, n, order):
-        return [
+        results = [
             row_out(r)
             for r in c.execute(
                 f"SELECT m.* FROM memories m WHERE {cond} {extra} ORDER BY {order} LIMIT ? OFFSET ?",
@@ -448,17 +496,21 @@ def listing(c, user, d, context=False):
             )
         ]
 
+        jobs.enrich(c, results)
+        return results
+
     if context:
-        return dict(
-            ok=True,
-            rules=bounded(
+        return {
+            "project_summary": jobs.project_summary(c, normalize_project(d.get("project")), cond, args),
+            "ok": True,
+            "rules": bounded(
                 fetch("AND layer='public'", 50, "importance DESC,updated_at DESC,id DESC"), 6, 1400
             ),
-            memories=bounded(
+            "memories": bounded(
                 fetch("AND layer<>'public'", 80, "pinned DESC,updated_at DESC,id DESC"), limit, 5000
             ),
-        )
-    return dict(ok=True, memories=fetch("", limit, "updated_at DESC,id DESC"))
+        }
+    return {"ok": True, "memories": fetch("", limit, "updated_at DESC,id DESC")}
 
 
 def stats(c, user, projects):
@@ -472,13 +524,16 @@ def stats(c, user, projects):
         unassigned = c.execute(
             f"SELECT count(*) FROM memories m WHERE {cond} AND project='' AND layer='agent'", args
         ).fetchone()[0]
-        return dict(
-            ok=True,
-            projects=[dict(project=r[0], count=r[1], agents=r[2], access=r[3], last_at=r[4]) for r in rows],
-            unassigned=unassigned,
-        )
+        return {
+            "ok": True,
+            "projects": [
+                {"project": r[0], "count": r[1], "agents": r[2], "access": r[3], "last_at": r[4]}
+                for r in rows
+            ],
+            "unassigned": unassigned,
+        }
     agents = [
-        dict(agent=r[0], count=r[1])
+        {"agent": r[0], "count": r[1]}
         for r in c.execute(
             f"SELECT agent,count(*) FROM memories m WHERE {cond} GROUP BY agent ORDER BY count(*) DESC",
             args,
@@ -490,34 +545,34 @@ def stats(c, user, projects):
     vectors = c.execute(
         f"SELECT count(*) FROM memories m JOIN vec_mem v ON v.rowid=m.id WHERE {cond}", args
     ).fetchone()[0]
-    return dict(
-        ok=True,
-        version="5.0.0",
-        identity=user.name,
-        total=n,
-        public_count=public or 0,
-        agents=agents,
-        vectors=vectors,
-        vector_ready=_embed_ready.is_set(),
-        model=MODEL_NAME,
-        uptime_sec=int(time.time()) - _START_TS,
-    )
+    return {
+        "ok": True,
+        "version": "5.1.0",
+        "identity": user.name,
+        "total": n,
+        "public_count": public or 0,
+        "agents": agents,
+        "vectors": vectors,
+        "vector_ready": _embed_ready.is_set(),
+        "model": MODEL_NAME,
+        "uptime_sec": int(time.time()) - _START_TS,
+    }
 
 
 def prepare(d, user, old=None, importing=False):
     r = (
         dict(old)
         if old
-        else dict(
-            agent=user.name,
-            layer="project" if d.get("project") else "agent",
-            project="",
-            tags="",
-            pinned=0,
-            importance=0.5,
-            session_id="",
-            expires_at=None,
-        )
+        else {
+            "agent": user.name,
+            "layer": "project" if d.get("project") else "agent",
+            "project": "",
+            "tags": "",
+            "pinned": 0,
+            "importance": 0.5,
+            "session_id": "",
+            "expires_at": None,
+        }
     )
     if user.admin and not old:
         r["agent"] = str(d.get("agent") or "admin").strip()
@@ -597,14 +652,14 @@ def insert_row(c, table, data):
 
 def hints(c, r, vec):
     # 只提出候选，不自动覆盖相似事实
-    where = ACTIVE + " AND m.layer=? AND m.project=? AND m.session_id=?"
+    where = ACTIVE + " AND " + jobs.VISIBLE + " AND m.layer=? AND m.project=? AND m.session_id=?"
     args = [r["layer"], r["project"], r["session_id"]]
     if r["layer"] in ("agent", "session"):
         where += " AND m.agent=?"
         args.append(r["agent"])
-    return [dict(id=i, distance=round(dist, 4)) for i, dist in near(c, vec, where, args, 8) if dist < 0.16][
-        :3
-    ]
+    return [
+        {"id": i, "distance": round(dist, 4)} for i, dist in near(c, vec, where, args, 8) if dist < 0.16
+    ][:3]
 
 
 def mutate(c, user, action, d):
@@ -615,23 +670,31 @@ def mutate(c, user, action, d):
         action = "write"
     if action == "write":
         row = prepare(d, user)
+        # 统一标签大小写及空白；自动补充的标签只用于派生索引。
+        row["tags"] = policy.normalize_tags(row["tags"])
         vectors = encode(row)
-        similar = hints(c, row, vectors[0])
+        similar = hints(c, row, vectors[0]) if vectors else []
         now = int(time.time())
         with c:
             c.execute("BEGIN IMMEDIATE")
             existing = duplicate(c, row)
             if existing:
-                return dict(ok=True, duplicate=True, memory=row_out(existing), metadata_changed=False)
+                return {
+                    "ok": True,
+                    "duplicate": True,
+                    "memory": row_out(existing),
+                    "metadata_changed": False,
+                }
             mid = insert_row(c, "memories", dict(row, created_at=now, updated_at=now))
             index(c, mid, vectors)
             item = row_out(c.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone())
-        return dict(
-            ok=True,
-            memory=item,
-            similar=similar,
-            suggested_project="" if row["project"] else suggest(row["content"]),
-        )
+        return {
+            "ok": True,
+            "memory": item,
+            "similar": similar,
+            "suggested_project": "" if row["project"] else suggest(row["content"]),
+            "auto_tags": policy.tags_for(row),
+        }
     if action == "supersede":
         d = dict(d, id=d["old_id"])
     deleted = int(action == "restore")
@@ -642,6 +705,8 @@ def mutate(c, user, action, d):
     vectors = None
     if action == "update":
         row = prepare(d, user, old)
+        if "tags" in d:
+            row["tags"] = policy.normalize_tags(row["tags"])
         require(
             scope_id(old) == scope_id(row)
             or (
@@ -699,25 +764,25 @@ def mutate(c, user, action, d):
         )
         if row["deleted"]:
             clear_index(c, mid)
-        elif vectors:
+        elif vectors is not None:
             index(c, mid, vectors)
         else:
             c.execute("UPDATE indexed SET generation=generation+1 WHERE mid=?", (mid,))
         result = row_out(c.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone())
-    return dict(ok=True, deleted=row["deleted"], memory=result)
+    return {"ok": True, "deleted": row["deleted"], "memory": result}
 
 
 def history(c, user, d):
     r = user.own(c, d)
     rows = c.execute("SELECT * FROM memory_versions WHERE id=? ORDER BY rowid DESC LIMIT 100", (r["id"],))
-    return dict(
-        ok=True,
-        versions=[
+    return {
+        "ok": True,
+        "versions": [
             dict(row_out(x), archived_at=x["archived_at"])
             for x in rows
             if user.admin or scope_id(x) == scope_id(r)
         ],
-    )
+    }
 
 
 def related(c, user, d):
@@ -726,7 +791,10 @@ def related(c, user, d):
         f"SELECT m.id FROM memories m WHERE {cond} AND m.id=?", [*args, int(d["id"])]
     ).fetchone()
     require(source, "记录不存在", 404)
-    vec = c.execute("SELECT embedding FROM vec_mem WHERE rowid=?", (source[0],)).fetchone()[0]
+    embedding = c.execute("SELECT embedding FROM vec_mem WHERE rowid=?", (source[0],)).fetchone()
+    if not embedding:
+        return {"ok": True, "neighbors": [], "vector_ready": False}
+    vec = embedding[0]
     out = []
     for mid, dist in near(c, vec, cond, args):
         if mid == source[0] or dist > MAX_DISTANCE:
@@ -734,7 +802,7 @@ def related(c, user, d):
         row = c.execute(f"SELECT * FROM memories m WHERE {cond} AND m.id=?", [*args, mid]).fetchone()
         if row:
             out.append(dict(row_out(row), distance=round(dist, 4)))
-    return dict(ok=True, neighbors=out[: max(1, min(30, int(d.get("limit", 8))))])
+    return {"ok": True, "neighbors": out[: max(1, min(30, int(d.get("limit", 8))))]}
 
 
 def export_json(c):
@@ -745,14 +813,14 @@ def export_json(c):
         dict(row_out(r), archived_at=r["archived_at"])
         for r in c.execute("SELECT * FROM memory_versions ORDER BY rowid")
     ]
-    return dict(
-        ok=True,
-        schema=5,
-        count=len(memories),
-        exported_at=int(time.time()),
-        memories=memories,
-        versions=versions,
-    )
+    return {
+        "ok": True,
+        "schema": 5,
+        "count": len(memories),
+        "exported_at": int(time.time()),
+        "memories": memories,
+        "versions": versions,
+    }
 
 
 def import_json(c, user, d):
@@ -809,7 +877,12 @@ def import_json(c, user, d):
             require(d.get("schema") != 5, "目标库中已存在同范围记忆", 409)
             skipped.add(i)
     if d.get("dry_run"):
-        return dict(ok=True, added=len(items) - len(skipped), skipped=len(skipped), versions=len(archived))
+        return {
+            "ok": True,
+            "added": len(items) - len(skipped),
+            "skipped": len(skipped),
+            "versions": len(archived),
+        }
     # 允许并发访问计数变化，但写入前必须重验全部业务版本。
     generations = {i: r["generation"] for i, r in existing.items()}
     mapping = {i: i for i in skipped}
@@ -862,11 +935,13 @@ def import_json(c, user, d):
             for i, ts, r in archived:
                 if i not in skipped:
                     insert_row(c, "memory_versions", dict(remap(i, r), archived_at=ts))
-    return dict(ok=True, added=len(items) - len(skipped), skipped=len(skipped))
+    return {"ok": True, "added": len(items) - len(skipped), "skipped": len(skipped)}
 
 
 def report(c):
-    rows = c.execute(f"SELECT * FROM memories m WHERE {ACTIVE} ORDER BY id DESC LIMIT 500").fetchall()
+    rows = c.execute(
+        f"SELECT * FROM memories m WHERE {ACTIVE} AND {jobs.VISIBLE} ORDER BY id DESC LIMIT 500"
+    ).fetchall()
     pairs = {}
     for r in rows:
         v = c.execute("SELECT embedding FROM vec_mem WHERE rowid=?", (r["id"],)).fetchone()
@@ -874,19 +949,19 @@ def report(c):
             for pair in hints(c, r, v[0]):
                 if pair["id"] != r["id"]:
                     pairs[tuple(sorted((pair["id"], r["id"])))] = pair["distance"]
-    counts = c.execute(f"""SELECT sum({ACTIVE}),sum(superseded_by IS NOT NULL),sum(expires_at<=unixepoch()),
+    counts = c.execute(f"""SELECT sum(({ACTIVE}) AND {jobs.VISIBLE}),sum(superseded_by IS NOT NULL),sum(expires_at<=unixepoch()),
                  sum(({ACTIVE}) AND pinned=0 AND access_count=0 AND created_at<unixepoch()-7776000)
                  FROM memories m WHERE deleted=0""").fetchone()
-    return dict(
-        ok=True,
-        active=counts[0] or 0,
-        superseded=counts[1] or 0,
-        expired=counts[2] or 0,
-        stale_never_accessed_90d=counts[3] or 0,
-        near_duplicate_pairs=[
-            dict(ids=k, distance=v) for k, v in sorted(pairs.items(), key=lambda z: z[1])[:50]
+    return {
+        "ok": True,
+        "active": counts[0] or 0,
+        "superseded": counts[1] or 0,
+        "expired": counts[2] or 0,
+        "stale_never_accessed_90d": counts[3] or 0,
+        "near_duplicate_pairs": [
+            {"ids": k, "distance": v} for k, v in sorted(pairs.items(), key=lambda z: z[1])[:50]
         ],
-    )
+    }
 
 
 def dispatch(user, op, d):
@@ -905,6 +980,19 @@ def dispatch(user, op, d):
         if op in ("write", "update", "handoff", "pin", "supersede", "delete", "restore"):
             return mutate(c, user, op, d)
         require(user.admin, "需要管理员权限", 403)
+        if op == "organization":
+            return organizer.status(c)
+        if op == "organization-run":
+            return {"ok": True, "batch": organizer.execute("manual")}
+        if op == "organization-config":
+            require(
+                set(d) == {"enabled", "archive_days", "merge_enabled", "archive_enabled"}, "策略参数不完整"
+            )
+            organizer.configure(d)
+            return {"ok": True}
+        if op == "organization-undo":
+            organizer.undo(int(d["batch"]))
+            return {"ok": True}
         if op == "export":
             return export_json(c)
         if op == "import":
@@ -912,15 +1000,15 @@ def dispatch(user, op, d):
         if op == "consolidation-report":
             return report(c)
         if op == "trash":
-            return dict(
-                ok=True,
-                memories=[
+            return {
+                "ok": True,
+                "memories": [
                     row_out(r)
                     for r in c.execute(
                         "SELECT * FROM memories WHERE deleted=1 ORDER BY updated_at DESC LIMIT 500"
                     )
                 ],
-            )
+            }
         raise Problem("接口不存在", 404)
 
 
@@ -987,7 +1075,19 @@ TOOLS = {
     "delete": ("Move your own memory to trash.", dict(ID, **REV), ["id"]),
 }
 READ = {"stats", "projects", "search", "list", "context", "related"}
-POST = {"write", "update", "pin", "restore", "import", "supersede", "delete", "handoff"}
+POST = {
+    "organization-run",
+    "organization-config",
+    "organization-undo",
+    "write",
+    "update",
+    "pin",
+    "restore",
+    "import",
+    "supersede",
+    "delete",
+    "handoff",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1019,23 +1119,25 @@ class Handler(BaseHTTPRequestHandler):
         rid = req.get("id")
 
         def error(code, msg):
-            return self.send_json(200, dict(jsonrpc="2.0", id=rid, error=dict(code=code, message=msg)))
+            return self.send_json(
+                200, {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": msg}}
+            )
 
         def done(result):
-            return self.send_json(200, dict(jsonrpc="2.0", id=rid, result=result))
+            return self.send_json(200, {"jsonrpc": "2.0", "id": rid, "result": result})
 
         method = req.get("method", "")
         params = req.get("params") or {}
         if method == "initialize":
             ver = params.get("protocolVersion")
             return done(
-                dict(
-                    protocolVersion=ver
+                {
+                    "protocolVersion": ver
                     if ver in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
                     else "2025-11-25",
-                    capabilities={"tools": {}},
-                    serverInfo={"name": "shared-memory", "version": "5.0.0"},
-                )
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {"name": "shared-memory", "version": "5.1.0"},
+                }
             )
         if method.startswith("notifications/"):
             return self.send_data(202, b"", "application/json")
@@ -1043,17 +1145,17 @@ class Handler(BaseHTTPRequestHandler):
             return done({})
         if method == "tools/list":
             return done(
-                dict(
-                    tools=[
-                        dict(
-                            name="memory_" + k,
-                            description=desc,
-                            inputSchema=dict(type="object", properties=props, required=required),
-                        )
+                {
+                    "tools": [
+                        {
+                            "name": "memory_" + k,
+                            "description": desc,
+                            "inputSchema": {"type": "object", "properties": props, "required": required},
+                        }
                         for k, (desc, props, required) in TOOLS.items()
                         if not user.reader or k in READ
                     ]
-                )
+                }
             )
         if method != "tools/call":
             return error(-32601, "unknown method")
@@ -1066,13 +1168,14 @@ class Handler(BaseHTTPRequestHandler):
             require(isinstance(d, dict) and all(k in d for k in TOOLS[op][2]))
             out = dispatch(user, op, d)
         except Problem as e:
-            out = dict(ok=False, error=str(e), status=e.status)
+            out = {"ok": False, "error": str(e), "status": e.status}
         except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
-            out = dict(ok=False, error="无效参数", status=400)
+            out = {"ok": False, "error": "无效参数", "status": 400}
         return done(
-            dict(
-                content=[dict(type="text", text=json.dumps(out, ensure_ascii=False))], isError=not out["ok"]
-            )
+            {
+                "content": [{"type": "text", "text": json.dumps(out, ensure_ascii=False)}],
+                "isError": not out["ok"],
+            }
         )
 
     def request_api(self, method):
@@ -1081,13 +1184,13 @@ class Handler(BaseHTTPRequestHandler):
         if method == "GET" and path in ("/health", "/memory/health"):
             return self.send_json(
                 200,
-                dict(
-                    ok=True,
-                    version="5.0.0",
-                    service="shared-memory",
-                    model=MODEL_NAME,
-                    vector_ready=_embed_ready.is_set(),
-                ),
+                {
+                    "ok": True,
+                    "version": "5.1.0",
+                    "service": "shared-memory",
+                    "model": MODEL_NAME,
+                    "vector_ready": _embed_ready.is_set(),
+                },
             )
         if method == "GET" and path == "/memory/admin":
             return self.send_data(200, (BASE / "admin.html").read_bytes(), "text/html; charset=utf-8")
@@ -1193,7 +1296,7 @@ class Handler(BaseHTTPRequestHandler):
             limit = max(10, min(int(qs.get("limit", 80)), 150))
             threshold = float(qs.get("threshold", 0.55))
             rows = conn.execute(
-                "SELECT * FROM memories WHERE deleted=0 AND superseded_by IS NULL AND (expires_at IS NULL OR expires_at>unixepoch()) ORDER BY pinned DESC, access_count DESC, id DESC LIMIT ?",
+                "SELECT * FROM memories WHERE deleted=0 AND superseded_by IS NULL AND (expires_at IS NULL OR expires_at>unixepoch()) AND id NOT IN (SELECT mid FROM org_live WHERE state IN ('cold','merged','replaced')) ORDER BY pinned DESC, access_count DESC, id DESC LIMIT ?",
                 (limit,),
             ).fetchall()
             nodes = [
@@ -1214,10 +1317,9 @@ class Handler(BaseHTTPRequestHandler):
             vecs = {}
             try:
                 for vr in conn.execute("SELECT rowid, embedding FROM vec_mem").fetchall():
-                    vecs[vr["rowid"]] = _struct.unpack(
-                        "<%df" % (len(vr["embedding"]) // 4), vr["embedding"]
-                    )
-            except Exception:
+                    vecs[vr["rowid"]] = policy.VECTOR.unpack(vr["embedding"])
+            except (sqlite3.DatabaseError, _struct.error) as error:
+                LOGGER.error("图谱向量不可用 error_type=%s", type(error).__name__)
                 vecs = {}
             ids = [n["id"] for n in nodes if n["id"] in vecs]
             for i, a in enumerate(ids):
@@ -1245,16 +1347,15 @@ class Handler(BaseHTTPRequestHandler):
             status, msg = e.status, str(e)
         except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
             status, msg = 400, "无效的请求参数"
-        except Exception as e:
-            print(
-                "request error",
+        except (RuntimeError, sqlite3.Error, OSError, struct.error, ArithmeticError) as e:
+            LOGGER.error(
+                "请求处理失败 error_type=%s line=%d",
                 type(e).__name__,
                 traceback.extract_tb(e.__traceback__)[-1].lineno,
-                flush=True,
             )
             status, msg = 500, "服务异常"
         self.close_connection = True
-        self.send_json(status, dict(ok=False, error=msg))
+        self.send_json(status, {"ok": False, "error": msg})
 
     do_GET = safe
     do_POST = safe
@@ -1279,17 +1380,20 @@ def backup():
 
 
 def maintain():
+    """定期备份并修复缺失的向量索引。"""
     while True:
         try:
             backup()
-            backfill()
-        except Exception as e:
-            print("maintenance error", type(e).__name__, flush=True)
-        time.sleep(3600)
+            if _embed_ready.is_set() or load_encoder():
+                backfill()
+        except (RuntimeError, sqlite3.Error, OSError, struct.error, Problem) as e:
+            LOGGER.error("定期维护失败 error_type=%s", type(e).__name__)
+        time.sleep(MAINTENANCE_SECONDS)
 
 
 if __name__ == "__main__":
     init()
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=maintain, daemon=True).start()
+    threading.Thread(target=organizer.serve, name="memory-organizer", daemon=True).start()
     server.serve_forever()
