@@ -14,3 +14,15 @@ models/
 cloudflared
 tunnel-url.txt
 tunnel-*.txt
+keys/
+roles.json
+project-aliases.json
+pre-v5/
+*.sqlite*
+*.pending*
+*.dpapi
+*.bak*
+*.v4fallback
+*.tar.gz
+*.zip
+.ruff_cache/

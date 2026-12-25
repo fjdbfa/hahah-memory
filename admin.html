@@ -3,309 +3,530 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>共享记忆库 · Hahah</title>
+<title>共享记忆库</title>
+<script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/naive-ui@2.41.0/dist/index.prod.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
 <style>
-:root{color-scheme:light;--ink:#172923;--muted:#52655e;--line:#dbe5df;--paper:#fff;--bg:#f4f7f3;--accent:#11634c;--pale:#e5f2eb;--danger:#a02d35}
-*{box-sizing:border-box}
-body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.65 system-ui,"Microsoft YaHei",sans-serif}
-button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
-button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:3px solid #64a98c;outline-offset:2px}
-header{background:#183b31;color:white}.header,main{max-width:1120px;margin:auto;padding:0 28px}
-.header{min-height:70px;display:flex;align-items:center;justify-content:space-between;gap:16px}
-.brand{display:flex;align-items:center;gap:12px;font-weight:700;letter-spacing:.03em}.mark{display:grid;place-items:center;width:34px;height:34px;border:1px solid #75a998;border-radius:10px;color:#c7ecd8}
-.header button{color:#fff;border-color:#689184;background:transparent}.header-actions{display:flex;align-items:center;gap:12px}.state{font-size:13px;color:#def3e8}
-main{padding-top:34px;padding-bottom:48px}
-.hero{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:22px}
-h1,h2,h3,p{margin:0}h1{font-size:clamp(28px,5vw,40px);line-height:1.18;letter-spacing:-.04em}h2{font-size:20px}h3{font-size:15px}
-.stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px;margin-bottom:24px}
-.stat,.panel{background:var(--paper);border:1px solid var(--line);border-radius:16px}
-.stat{padding:14px 18px}.stat span{display:block;color:var(--muted);font-size:13px}.stat strong{font-size:25px;font-variant-numeric:tabular-nums}.stat small{display:block;color:var(--muted);overflow-wrap:anywhere}
-.panel{padding:20px}.toolbar{display:grid;grid-template-columns:minmax(0,1fr) minmax(130px,190px) auto auto;gap:8px;margin:14px 0}
-input,select,textarea{width:100%;min-width:0;border:1px solid #b9ccc1;border-radius:9px;color:var(--ink);background:white;padding:8px 11px}textarea{resize:vertical;min-height:155px}
-button{border:1px solid var(--line);border-radius:9px;background:white;color:var(--ink);padding:7px 12px;min-height:39px}
-button:hover:not(:disabled){background:var(--pale)}button.primary{background:var(--accent);color:white;border-color:var(--accent)}button.primary:hover:not(:disabled){background:#0d503d}
-button.danger{color:var(--danger)}button.remove{background:var(--danger);color:white}button.remove:hover:not(:disabled){background:#85212a}
-.muted,.meta{color:var(--muted);font-size:13px}.meta{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.agent{color:#165843;font-weight:650}.memory{border-top:1px solid var(--line);padding:16px 0;display:grid;gap:8px}.memory-body,.version-body{white-space:pre-wrap;overflow-wrap:anywhere}
-.tags,.actions,.footer{display:flex;flex-wrap:wrap;gap:7px}.tag{background:var(--pale);color:#225b48;border-radius:999px;padding:2px 9px;font-size:12px;overflow-wrap:anywhere}
-.actions button{font-size:13px}.footer{justify-content:flex-end;align-items:center;border-top:1px solid var(--line);padding-top:12px}
-#notice:not(:empty){margin:0 0 14px;padding:9px 12px;border-radius:9px;background:var(--pale)}#notice.error,#dialogError{color:var(--danger)}#notice.error{background:#fcebec}
-.empty{text-align:center;padding:32px 12px;color:var(--muted)}
-dialog{width:min(620px,calc(100% - 28px));max-height:85dvh;border:1px solid var(--line);border-radius:16px;color:var(--ink);padding:22px}dialog::backdrop{background:#122a2377}
-.dialog-head{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:15px}label{display:grid;gap:4px;font-weight:600;margin-bottom:12px}label.inline{display:flex;align-items:center;font-weight:400}label.inline input{width:auto}
-.dialog-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:15px}.version{border-top:1px solid var(--line);padding:12px 0;display:grid;gap:7px}.version button{justify-self:start}
-[hidden]{display:none!important}
-@media(max-width:640px){.header,main{padding-left:14px;padding-right:14px}.hero{align-items:flex-start}.stats{gap:6px}.stat,.panel{padding:11px}.stat strong{font-size:19px}.toolbar{grid-template-columns:1fr auto auto}.toolbar input{grid-column:1/-1}.header-actions{gap:5px}.state{font-size:12px}}
+html,body,#app{height:100%}
+body{margin:0;background:#fafafa;font-family:"Helvetica Neue",Arial,"Microsoft YaHei",sans-serif;color:#111}
+.n-layout{height:100vh!important}.n-layout-scroll-container{height:100%!important}
+.n-card{border-radius:16px!important;border:1px solid #ececec!important;box-shadow:0 1px 2px rgba(0,0,0,.03),0 12px 32px -12px rgba(0,0,0,.08)!important}
+.logo{height:64px;display:flex;align-items:center;gap:10px;padding:0 20px;color:#111;font-size:16px;font-weight:700;letter-spacing:1px}
+.logo .mark{width:32px;height:32px;border-radius:9px;background:#111;color:#fff;display:grid;place-items:center;font-size:15px}
+.stat-num{font-size:34px;font-weight:700;letter-spacing:-.5px;line-height:1.15;color:#111}
+.stat-label{font-size:13px;color:#8a8a8a;letter-spacing:2px}
+.stat-cell{flex:1;padding:4px 28px;min-width:150px}.stat-cell:first-child{padding-left:4px}
+.stat-cell+.stat-cell{border-left:1px solid #f0f0f0}
+.mem{padding:14px 6px;border-top:1px solid #f0f0f0}
+.mem:hover{background:#fcfcfc}
+.mem-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;margin:6px 0}
+.meta{color:#909399;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.chart{width:100%;height:320px}
+#graphChart{width:100%;height:calc(100vh - 230px);min-height:480px}
+@media(max-width:760px){.sider{display:none}.stat-cell{padding:8px 4px}.stat-cell+.stat-cell{border-left:none}}
 </style>
 </head>
 <body>
-<header><div class="header">
-  <div class="brand"><span class="mark" aria-hidden="true">◇</span> Hahah</div>
-  <div class="header-actions"><span id="state" class="state">未连接</span><button id="connection" type="button">连接设置</button></div>
-</div></header>
-<main>
-  <div class="hero"><h1>共享记忆库</h1><button id="add" class="primary" type="button" disabled>＋ 新建记忆</button></div>
-  <section class="stats" aria-label="记忆库统计">
-    <div class="stat"><span>记忆总数</span><strong id="total">—</strong></div>
-    <div class="stat"><span>向量索引</span><strong id="vectors">—</strong><small id="model"></small></div>
-    <div class="stat"><span>来源 Agent</span><strong id="agents">—</strong></div>
-  </section>
-  <div id="notice" role="status" aria-live="polite"></div>
-  <section class="panel" aria-labelledby="listTitle">
-    <h2 id="listTitle">记忆列表</h2>
-    <form class="toolbar" id="searchForm">
-      <input id="query" type="search" aria-label="搜索记忆" placeholder="按关键词或语义搜索">
-      <select id="filter" aria-label="按 Agent 筛选"><option value="">全部 Agent</option></select>
-      <button id="search" class="primary">搜索</button><button id="clear" type="button">清除</button>
-    </form>
-    <p id="summary" class="muted" aria-live="polite"></p>
-    <div id="results"><p class="empty">连接后即可查看和管理记忆。</p></div>
-    <div id="pagination" class="footer" hidden>
-      <button id="previous" type="button">上一页</button><span id="page" class="muted"></span><button id="next" type="button">下一页</button>
-    </div>
-  </section>
-</main>
-<dialog id="dialog" aria-labelledby="dialogTitle">
-  <div class="dialog-head"><h2 id="dialogTitle"></h2><button id="close" type="button">关闭</button></div>
-  <div id="dialogBody"></div><p id="dialogError" role="alert"></p>
-</dialog>
+<div id="app"></div>
 <script>
-"use strict";
-const $ = id => document.getElementById(id);
-const dateFormat = new Intl.DateTimeFormat("zh-CN", {dateStyle: "medium", timeStyle: "short"});
-const pageSize = 12;
-let key = localStorage.getItem("memkey") || "";
-let connected = false;
-let offset = 0;
-let appliedQuery = "";
-let requestNumber = 0;
+const {createApp, ref, reactive, computed, onMounted, nextTick, watch} = Vue;
+const {useMessage, useDialog} = naive;
+const MENU = [
+  {label:"记忆管理",key:"mem"},{label:"公共层",key:"public"},{label:"项目记忆",key:"projects"},{label:"整理报告",key:"report"},
+  {label:"数据分析",key:"analytics"},{label:"记忆图谱",key:"graph"},{label:"来源 Agent",key:"agents"},{label:"回收站",key:"trash"},{label:"接入指南",key:"guide"}
+];
+const TITLES = {mem:"记忆管理",public:"公共层",projects:"项目记忆",report:"整理报告",analytics:"数据分析",graph:"记忆图谱",agents:"来源 Agent",trash:"回收站",guide:"接入指南"};
 
-function element(tag, text, className) {
-  const node = document.createElement(tag);
-  if (text != null) node.textContent = text;
-  if (className) node.className = className;
-  return node;
-}
-function button(text, action, style) {
-  const node = element("button", text, style);
-  node.type = "button";
-  node.addEventListener("click", action);
-  return node;
-}
-function notice(text, error = false) {
-  $("notice").textContent = text;
-  $("notice").classList.toggle("error", error);
-}
-async function api(path, payload, credential = key) {
-  const response = await fetch("/memory/" + path, {
-    method: payload === undefined ? "GET" : "POST",
-    headers: {"Authorization": "Bearer " + credential, "Content-Type": "application/json"},
-    body: payload === undefined ? undefined : JSON.stringify(payload)
-  });
-  if (response.status === 401) throw new Error("密钥无效，请检查连接设置。");
-  if (response.status === 409) throw new Error("这条记忆已被更新，请关闭窗口并刷新列表后重试。");
-  const data = await response.json();
-  if (!response.ok || data.ok === false) throw new Error(data.error || "请求失败");
-  return data;
-}
-function setStats(stats) {
-  $("total").textContent = stats.total;
-  $("vectors").textContent = stats.vectors;
-  $("model").textContent = stats.vector_ready ? stats.model : "向量加载中";
-  $("agents").textContent = stats.agents.length;
-  const filter = $("filter");
-  const selected = filter.value;
-  filter.replaceChildren(new Option("全部 Agent", ""));
-  for (const agent of stats.agents) filter.add(new Option(agent.agent + " (" + agent.count + ")", agent.agent));
-  filter.value = [...filter.options].some(option => option.value === selected) ? selected : "";
-}
-function showDialog(title, body) {
-  $("dialogTitle").textContent = title;
-  $("dialogBody").replaceChildren(body);
-  $("dialogError").textContent = "";
-  if (!$("dialog").open) $("dialog").showModal();
-}
-function field(title, input) {
-  const label = element("label");
-  label.append(element("span", title), input);
-  return label;
-}
-function submitForm(form, text, action, style = "primary") {
-  const save = element("button", text, style);
-  const actions = element("div", null, "dialog-actions");
-  actions.append(button("取消", () => $("dialog").close()), save);
-  form.append(actions);
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    $("dialogError").textContent = "";
-    save.disabled = true;
-    try { await action(); }
-    catch (error) { $("dialogError").textContent = error.message; }
-    finally { save.disabled = false; }
-  });
-}
-async function connect(credential) {
-  const stats = await api("stats", undefined, credential);
-  key = credential;
-  connected = true;
-  $("state").textContent = "已连接";
-  $("add").disabled = false;
-  setStats(stats);
-  await refresh();
-}
-function connectionDialog() {
-  const form = element("form");
-  const input = element("input");
-  input.type = "password";
-  input.autocomplete = "off";
-  input.required = true;
-  input.value = key;
-  const remember = element("input");
-  remember.type = "checkbox";
-  remember.checked = Boolean(localStorage.getItem("memkey"));
-  const label = element("label", null, "inline");
-  label.append(remember, "在此浏览器记住密钥");
-  form.append(field("API 密钥", input), label);
-  submitForm(form, "连接", async () => {
-    await connect(input.value.trim());
-    if (remember.checked) localStorage.setItem("memkey", key);
-    else localStorage.removeItem("memkey");
-    $("dialog").close();
-    notice("连接成功。");
-  });
-  showDialog("连接设置", form);
-}
-function memoryCard(memory) {
-  const card = element("article", null, "memory");
-  const meta = element("div", null, "meta");
-  meta.append(element("span", "#" + memory.id), element("span", memory.agent, "agent"),
-    element("span", dateFormat.format(memory.updated_at * 1000)));
-  if (memory.pinned) meta.append(element("span", "置顶", "tag"));
-  const tags = element("div", null, "tags");
-  for (const tag of memory.tags) tags.append(element("span", tag, "tag"));
-  const actions = element("div", null, "actions");
-  actions.append(button("编辑", () => editor(memory)), button("历史版本", () => history(memory)),
-    button("删除", () => erase(memory), "danger"));
-  card.append(meta, element("p", memory.content, "memory-body"));
-  if (tags.childElementCount) card.append(tags);
-  card.append(actions);
-  return card;
-}
-async function refresh() {
-  if (!connected) return;
-  const request = ++requestNumber;
-  const scrolling = !appliedQuery;
-  const params = new URLSearchParams({limit: scrolling ? pageSize + 1 : 50});
-  if (scrolling) params.set("offset", offset);
-  else params.set("q", appliedQuery);
-  if ($("filter").value) params.set("agent", $("filter").value);
-  $("summary").textContent = "正在加载…";
-  try {
-    const {memories} = await api((scrolling ? "list?" : "search?") + params);
-    if (request !== requestNumber) return;
-    if (scrolling && offset > 0 && !memories.length) {
-      offset = Math.max(0, offset - pageSize);
-      return refresh();
+const Root = {
+  setup() {
+    const message = useMessage(); const dialog = useDialog();
+    const view = ref("mem"); const dark = ref(localStorage.getItem("memdark")==="1"); window.__setDark=v=>{dark.value=v;localStorage.setItem("memdark",v?"1":"0");document.body.style.background=v?"#101014":"#fafafa";}; if(dark.value) document.body.style.background="#101014";
+    const key = ref(sessionStorage.getItem("memkeyV5") || "");
+    const connected = ref(false); const loading = ref(false);
+    const stats = reactive({total:"—", vectors:"—", model:"", agents:[]});
+    const query = ref(""); const filter = ref(""); const tagFilter = ref("");
+    const memories = ref([]); const page = ref(1); const pageSize = 12;
+    const hasNext = ref(false); const searching = ref(false);
+    const checked = ref([]);
+    const showConn = ref(false); const connForm = reactive({key:"", remember:false});
+    const showEditor = ref(false);
+    const editor = reactive({id:null, agent:"admin", content:"", tags:"", revision:null, importance:50, pinned:false, expiresDays:0, layer:"agent", session_id:"", project:""});
+    const showHistory = ref(false); const historyList = ref([]); const historyOf = ref(null);
+    const showRelated = ref(false); const relatedOf = ref(null); const relatedList = ref([]);
+    const trashList = ref([]); const publicList = ref([]); const projectList = ref([]); const unassigned = ref(0); const projectFilter = ref(""); const report = ref(null); const analytics = ref(null);
+    const graphThreshold = ref(0.55);
+    const dateFmt = new Intl.DateTimeFormat("zh-CN",{dateStyle:"medium",timeStyle:"short"});
+    const agentOptions = computed(() => [{label:"全部 Agent",value:""}].concat(stats.agents.map(a=>({label:a.agent+" ("+a.count+")",value:a.agent}))));
+    let charts = [];
+
+    async function api(path, payload, credential) {
+      const res = await fetch("/memory/"+path, {
+        method: payload===undefined?"GET":"POST",
+        headers: {"Authorization":"Bearer "+(credential??key.value), "Content-Type":"application/json"},
+        body: payload===undefined?undefined:JSON.stringify(payload)});
+      if (res.status===401) throw new Error("密钥无效，请检查连接设置");
+      if (res.status===409) throw new Error("这条记忆已被更新，请刷新后重试");
+      const data = await res.json();
+      if (!res.ok || data.ok===false) throw new Error(data.error||"请求失败");
+      return data;
     }
-    const visible = scrolling ? memories.slice(0, pageSize) : memories;
-    $("results").replaceChildren(...visible.map(memoryCard));
-    if (!visible.length) $("results").append(element("p", "没有符合条件的记忆。", "empty"));
-    $("summary").textContent = appliedQuery ? "搜索结果 · " + visible.length + " 条" : "";
-    $("pagination").hidden = !scrolling || (!offset && memories.length <= pageSize);
-    $("page").textContent = "第 " + (offset / pageSize + 1) + " 页";
-    $("previous").disabled = offset === 0;
-    $("next").disabled = memories.length <= pageSize;
-  } catch (error) {
-    if (request !== requestNumber) return;
-    $("summary").textContent = "";
-    $("pagination").hidden = true;
-    $("results").replaceChildren(element("p", error.message, "empty"));
-  }
-}
-async function saved(message) {
-  $("dialog").close();
-  notice(message);
-  try { setStats(await api("stats")); }
-  catch (error) { notice(message + " 统计刷新失败。", true); }
-  await refresh();
-}
-function editor(memory) {
-  const form = element("form");
-  const content = element("textarea");
-  content.required = true;
-  content.maxLength = 20000;
-  content.value = memory?.content || "";
-  const tags = element("input");
-  tags.value = memory?.tags.join("，") || "";
-  tags.placeholder = "多个标签可用逗号分隔";
-  const agent = element("input");
-  agent.maxLength = 64;
-  agent.value = $("filter").value || "admin";
-  if (!memory) form.append(field("来源 Agent", agent));
-  form.append(field("记忆内容", content), field("标签", tags));
-  submitForm(form, "保存", async () => {
-    const payload = {content: content.value.trim(), tags: tags.value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean)};
-    if (!payload.content) throw new Error("请输入记忆内容。");
-    if (memory) {
-      await api("update", {...payload, id: memory.id, expected_revision: memory.revision});
-      await saved("记忆已更新。");
-    } else {
-      const result = await api("write", {...payload, agent: agent.value.trim() || "admin"});
-      await saved(result.duplicate ? "这条记忆已存在。" : "记忆已写入。");
+    function setStats(s){ stats.total=s.total; stats.vectors=s.vectors; stats.model=s.vector_ready?s.model:"向量加载中"; stats.agents=s.agents; }
+    async function refresh() {
+      if (!connected.value) return;
+      loading.value = true; checked.value = [];
+      try {
+        const params = new URLSearchParams({limit: searching.value?50:pageSize+1});
+        if (searching.value) params.set("q", query.value.trim());
+        else params.set("offset", (page.value-1)*pageSize);
+        if (filter.value) params.set("agent", filter.value);
+        if (tagFilter.value && !searching.value) params.set("tag", tagFilter.value);
+        if (projectFilter.value) params.set("project", projectFilter.value);
+        const {memories:list} = await api((searching.value?"search?":"list?")+params);
+        hasNext.value = !searching.value && list.length>pageSize;
+        memories.value = searching.value?list:list.slice(0,pageSize);
+      } catch(e){ message.error(e.message); }
+      finally{ loading.value=false; }
     }
-  });
-  showDialog(memory ? "编辑记忆 #" + memory.id : "新建记忆", form);
-}
-function erase(memory) {
-  const form = element("form");
-  form.append(element("p", "确定删除记忆 #" + memory.id + "？"));
-  submitForm(form, "删除记忆", async () => {
-    await api("delete", {id: memory.id});
-    await saved("记忆已删除。");
-  }, "remove");
-  showDialog("删除记忆", form);
-}
-async function history(memory) {
-  const body = element("div", "正在读取历史版本…");
-  showDialog("历史版本 #" + memory.id, body);
-  try {
-    const {versions} = await api("history?id=" + memory.id);
-    body.replaceChildren();
-    if (!versions.length) body.append(element("p", "这条记忆还没有历史版本。", "empty"));
-    for (const version of versions) {
-      const entry = element("section", null, "version");
-      entry.append(element("h3", dateFormat.format(version.archived_at * 1000)),
-        element("p", version.content, "version-body"),
-        button("恢复此版本", () => restore(memory, version)));
-      body.append(entry);
+    async function connect(credential) {
+      const s = await api("stats", undefined, credential);
+      if(s.identity!=="admin") throw new Error("管理后台需要 V5 管理员凭据"); key.value = credential; connected.value = true; setStats(s);
+      await refresh();
     }
-  } catch (error) { body.textContent = error.message; }
-}
-function restore(memory, version) {
-  const form = element("form");
-  form.append(element("p", "恢复此版本的正文和标签，当前内容会保留在历史中。"),
-    element("p", version.content, "version-body"));
-  submitForm(form, "确认恢复", async () => {
-    await api("update", {id: memory.id, content: version.content, tags: version.tags, expected_revision: memory.revision});
-    await saved("已恢复历史版本。");
-  });
-  showDialog("恢复历史版本", form);
-}
-function applySearch(event) {
-  event?.preventDefault();
-  if (!connected) { connectionDialog(); return; }
-  appliedQuery = $("query").value.trim();
-  offset = 0;
-  refresh();
-}
-$("searchForm").addEventListener("submit", applySearch);
-$("filter").addEventListener("change", applySearch);
-$("clear").onclick = () => { $("query").value = ""; $("filter").value = ""; applySearch(); };
-$("connection").onclick = connectionDialog;
-$("close").onclick = () => $("dialog").close();
-$("add").onclick = () => editor();
-$("previous").onclick = () => { offset = Math.max(0, offset - pageSize); refresh(); };
-$("next").onclick = () => { offset += pageSize; refresh(); };
-if (key) connect(key).catch(error => notice(error.message, true));
+    async function doConnect() {
+      try {
+        await connect(connForm.key.trim());
+        if (connForm.remember) sessionStorage.setItem("memkeyV5", key.value);
+        else sessionStorage.removeItem("memkeyV5");
+        showConn.value=false; message.success("连接成功");
+      } catch(e){ message.error(e.message); }
+    }
+    function toggleDark(){ window.__setDark(!dark.value); }
+    function openConn(){ connForm.key=key.value; connForm.remember=!!sessionStorage.getItem("memkeyV5"); showConn.value=true; }
+    function doSearch(){ searching.value=!!query.value.trim(); page.value=1; refresh(); }
+    function doClear(){ query.value=""; filter.value=""; tagFilter.value=""; projectFilter.value=""; searching.value=false; page.value=1; refresh(); }
+    function pickTag(t){ tagFilter.value = tagFilter.value===t?"":t; searching.value=false; page.value=1; view.value="mem"; refresh(); }
+    function openEditor(m){
+      editor.id=m?m.id:null; editor.content=m?m.content:""; editor.tags=m?m.tags.join("，"):"";
+      editor.agent=filter.value||"admin"; editor.revision=m?m.revision:null; editor.importance=Math.round((m?(m.importance??0.5):0.5)*100); editor.pinned=!!(m&&m.pinned); editor.layer=m?(m.layer||"agent"):(projectFilter.value?"project":"agent"); editor.session_id=m?.session_id||""; editor.project=m?(m.project||""):(projectFilter.value||""); editor.expiresDays=0; showEditor.value=true;
+    }
+    async function saveEditor(){
+      if (!editor.content.trim()){ message.warning("请输入记忆内容"); return; }
+      const payload={content:editor.content.trim(), tags:editor.tags.split(/[,，]/).map(t=>t.trim()).filter(Boolean), importance:editor.importance/100, pinned:editor.pinned, layer:editor.layer, session_id:editor.session_id, project:editor.project.trim()}; if(editor.expiresDays) payload.expires_days=editor.expiresDays;
+      try{
+        if (editor.id) { await api("update",{...payload,id:editor.id,expected_revision:editor.revision}); message.success("记忆已更新"); }
+        else { const r=await api("write",{...payload,agent:editor.agent.trim()||"admin"}); message.success(r.duplicate?"这条记忆已存在":"记忆已写入"); }
+        showEditor.value=false; setStats(await api("stats")); await refresh();
+      }catch(e){ message.error(e.message); }
+    }
+    function doDelete(m){
+      dialog.warning({title:"删除记忆", content:"确定删除记忆 #"+m.id+"？", positiveText:"删除", negativeText:"取消",
+        onPositiveClick: async()=>{ try{ await api("delete",{id:m.id}); message.success("已删除"); setStats(await api("stats")); await refresh(); }catch(e){ message.error(e.message); } }});
+    }
+    function doBatchDelete(){
+      dialog.warning({title:"批量删除", content:"确定删除选中的 "+checked.value.length+" 条记忆？", positiveText:"删除", negativeText:"取消",
+        onPositiveClick: async()=>{ try{ for (const id of checked.value) await api("delete",{id}); message.success("已删除"); setStats(await api("stats")); await refresh(); }catch(e){ message.error(e.message); } }});
+    }
+    async function togglePin(m){
+      try{ await api("pin",{id:m.id,pinned:!m.pinned}); await refresh(); message.success(m.pinned?"已置顶":"已取消置顶"); }
+      catch(e){ message.error(e.message); }
+    }
+    async function openHistory(m){
+      historyOf.value=m; historyList.value=[]; showHistory.value=true;
+      try{ const {versions}=await api("history?id="+m.id); historyList.value=versions; }
+      catch(e){ message.error(e.message); }
+    }
+    function restore(v){
+      dialog.info({title:"恢复历史版本", content:"恢复此版本的正文、标签及作用范围，当前内容会保留在历史中。", positiveText:"确认恢复", negativeText:"取消",
+        onPositiveClick: async()=>{ try{ await api("update",{id:historyOf.value.id,content:v.content,tags:v.tags,layer:v.layer,project:v.project,session_id:v.session_id,importance:v.importance,pinned:v.pinned,expected_revision:historyOf.value.revision}); message.success("已恢复"); showHistory.value=false; await refresh(); }catch(e){ message.error(e.message); } }});
+    }
+    async function openRelated(m){
+      relatedOf.value=m; relatedList.value=[]; showRelated.value=true;
+      try{ const {neighbors}=await api("neighbors?id="+m.id); relatedList.value=neighbors; }
+      catch(e){ message.error(e.message); }
+    }
+    function download(name, text, type){
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name; a.click();
+      URL.revokeObjectURL(a.href);
+    }
+    function pickImport(){ const i=document.createElement("input"); i.type="file"; i.accept=".json"; i.onchange=async()=>{ try{ const data=JSON.parse(await i.files[0].text()); const items=Array.isArray(data)?data:data.memories; const body=Array.isArray(data)?{memories:items}:data; const plan=await api("import",{...body,dry_run:true}); if(!window.confirm("预检完成，新增 "+plan.added+" 条，跳过 "+plan.skipped+" 条。确认导入？")) return; const r=await api("import",{...body,dry_run:false}); message.success("导入完成：新增 "+r.added+"，跳过 "+r.skipped); setStats(await api("stats")); await refresh(); }catch(e){ message.error("导入失败："+e.message); } }; i.click(); }
+    async function exportData(fmt){
+      try{
+        const data = await api("export");
+        const stamp = new Date().toISOString().slice(0,10);
+        if (fmt==="json") download("shared-memory-"+stamp+".json", JSON.stringify(data,null,2), "application/json");
+        else download("shared-memory-"+stamp+".md",
+          data.memories.filter(m=>!m.deleted).map(m=>"## #"+m.id+" · "+m.agent+(m.tags.length?" · "+m.tags.join(", "):"")+"\n\n"+m.content+"\n").join("\n"),
+          "text/markdown");
+        message.success("已导出 "+data.count+" 条");
+      }catch(e){ message.error(e.message); }
+    }
+    function doSupersede(p){ const oldId=Math.min(...p.ids), newId=Math.max(...p.ids);
+      dialog.warning({title:"取代旧记忆",content:"用 #"+newId+" 取代 #"+oldId+"？旧的将不再被搜索到，但保留历史。",positiveText:"确认取代",negativeText:"取消",
+      onPositiveClick:async()=>{ try{ await api("supersede",{old_id:oldId,new_id:newId}); message.success("已取代"); loadReport(); }catch(e){ message.error(e.message); } }}); }
+    async function loadProjects(){ try{ const d=await api("projects"); projectList.value=d.projects; unassigned.value=d.unassigned; }catch(e){ message.error(e.message); } }
+    function enterProject(name){ projectFilter.value=name; searching.value=false; query.value=""; page.value=1; view.value="mem"; refresh(); }
+    async function loadPublic(){ try{ const {memories}=await api("list?layer=public&limit=100"); publicList.value=memories; }catch(e){ message.error(e.message); } }
+    async function togglePublic(m){ try{ const to=m.layer==="public"?(m.project?"project":"agent"):"public"; await api("update",{id:m.id,content:m.content,tags:m.tags,layer:to,expected_revision:m.revision}); message.success(to==="public"?"已放入公共层，所有 Agent 都能搜到":"已移出公共层"); if(view.value==="public") loadPublic(); else refresh(); setStats(await api("stats")); }catch(e){ message.error(e.message); } }
+    async function loadTrash(){ try{ const {memories}=await api("trash"); trashList.value=memories; }catch(e){ message.error(e.message); } }
+    async function restoreTrash(m){ try{ await api("restore",{id:m.id}); message.success("已恢复"); loadTrash(); setStats(await api("stats")); }catch(e){ message.error(e.message); } }
+    const mcpConfig = JSON.stringify({mcpServers:{"shared-memory":{url:location.origin+"/memory/mcp",headers:{Authorization:"Bearer YOUR_API_KEY"}}}},null,2);
+    async function copyConfig(){ try{ await navigator.clipboard.writeText(mcpConfig); message.success("已复制"); }catch(e){ message.error("复制失败，请手动选择"); } }
+    async function loadReport(){
+      loading.value=true;
+      try{ report.value = await api("consolidation-report"); }
+      catch(e){ message.error(e.message); }
+      finally{ loading.value=false; }
+    }
+    async function downloadBackup(name){ try{ const res=await fetch("/memory/backup?name="+encodeURIComponent(name),{headers:{Authorization:"Bearer "+key.value}}); if(!res.ok) throw new Error("下载失败"); const blob=await res.blob(); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click(); URL.revokeObjectURL(a.href); }catch(e){ message.error(e.message); } }
+    function fmtSize(n){ return n>1048576?(n/1048576).toFixed(1)+" MB":Math.round(n/1024)+" KB"; }
+    async function loadAnalytics(){
+      loading.value=true;
+      try{
+        analytics.value = await api("analytics");
+        await nextTick(); drawAnalytics();
+      }catch(e){ message.error(e.message); }
+      finally{ loading.value=false; }
+    }
+    function drawAnalytics(){
+      charts.forEach(c=>c.dispose()); charts=[];
+      const a = analytics.value; if (!a) return;
+      const g = document.getElementById("growthChart");
+      if (g){
+        const c = echarts.init(g); charts.push(c);
+        c.setOption({tooltip:{trigger:"axis"},grid:{left:36,right:16,top:24,bottom:28},
+          xAxis:{type:"category",data:a.growth.map(x=>x.date.slice(5)),axisLine:{lineStyle:{color:"#ddd"}},axisLabel:{color:"#999"}},
+          yAxis:{type:"value",minInterval:1,splitLine:{lineStyle:{color:"#f0f0f0"}},axisLabel:{color:"#999"}},
+          series:[{type:"bar",data:a.growth.map(x=>x.count),itemStyle:{color:"#111",borderRadius:[4,4,0,0]},barMaxWidth:26}]});
+      }
+      const t = document.getElementById("tagChart");
+      if (t){
+        const c = echarts.init(t); charts.push(c);
+        const top = a.tags.slice(0,12).reverse();
+        c.setOption({tooltip:{},grid:{left:90,right:24,top:12,bottom:24},
+          xAxis:{type:"value",minInterval:1,splitLine:{lineStyle:{color:"#f0f0f0"}},axisLabel:{color:"#999"}},
+          yAxis:{type:"category",data:top.map(x=>x.tag),axisLine:{show:false},axisTick:{show:false},axisLabel:{color:"#555"}},
+          series:[{type:"bar",data:top.map(x=>x.count),itemStyle:{color:"#333",borderRadius:[0,4,4,0]},barMaxWidth:16,
+            label:{show:true,position:"right",color:"#999"}}]});
+      }
+    }
+    async function loadGraph(){
+      loading.value=true;
+      try{
+        const data = await api("graph?limit=100&threshold="+graphThreshold.value);
+        await nextTick();
+        const el = document.getElementById("graphChart");
+        if (!el) return;
+        charts.forEach(c=>c.dispose()); charts=[];
+        const c = echarts.init(el); charts.push(c);
+        const agents = [...new Set(data.nodes.map(n=>n.agent))];
+        const grays = ["#111","#555","#888","#bbb","#333","#777","#aaa","#222"];
+        c.setOption({
+          tooltip:{renderMode:"richText",confine:true,extraCssText:"max-width:360px;white-space:normal;word-break:break-all;line-height:1.6",formatter:p=>p.dataType==="edge"?("相似度 "+p.data.similarity):("#"+p.data.id+" · "+p.data.agent+"<br>"+p.data.content.slice(0,180)+(p.data.content.length>180?"…":""))},
+          legend:{data:agents,textStyle:{color:"#666"},bottom:0},
+          series:[{type:"graph",layout:"force",roam:true,draggable:true,
+            zoom:1.35,force:{repulsion:650,edgeLength:[110,280],gravity:0.05},
+            categories:agents.map((a,i)=>({name:a,itemStyle:{color:grays[i%grays.length]}})),
+            data:data.nodes.map(n=>({id:String(n.id),name:"#"+n.id,category:agents.indexOf(n.agent),
+              symbolSize:17+Math.min(24,n.access_count*2)+(n.pinned?7:0),
+              agent:n.agent,content:n.content,label:{show:n.pinned||n.access_count>=3,color:"#555",fontSize:11}})),
+            links:data.edges.map(e=>({source:String(e.source),target:String(e.target),similarity:e.similarity,
+              lineStyle:{color:"#ccc",width:0.6+e.similarity*1.6,opacity:0.35+e.similarity*0.5}})),
+            emphasis:{focus:"adjacency",lineStyle:{color:"#111",width:2}}}]});
+        c.on("click", p=>{ if (p.dataType==="node") openRelated({id:Number(p.data.id)}); });
+      }catch(e){ message.error(e.message); }
+      finally{ loading.value=false; }
+    }
+    watch(view, v=>{
+      if (!connected.value) return;
+      if (v==="report") loadReport();
+      if (v==="analytics") loadAnalytics();
+      if (v==="graph") loadGraph();
+      if (v==="mem") refresh();
+      if (v==="trash") loadTrash();
+      if (v==="public") loadPublic();
+      if (v==="projects") loadProjects();
+    });
+    onMounted(()=>{ document.addEventListener("keydown",e=>{ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){ e.preventDefault(); view.value="mem"; nextTick(()=>{ const el=document.querySelector("input[placeholder*=搜索]"); if(el) el.focus(); }); } }); if (key.value) connect(key.value).catch(e=>message.error(e.message)); });
+    return {scopeOptions:[{label:"项目共享",value:"project"},{label:"作者私有",value:"agent"},{label:"会话 24h",value:"session"},{label:"公共规则",value:"public"}],view,MENU,TITLES,key,connected,loading,stats,query,filter,tagFilter,memories,page,hasNext,searching,checked,
+      showConn,connForm,showEditor,editor,showHistory,historyList,historyOf,showRelated,relatedOf,relatedList,
+      report,analytics,graphThreshold,trashList,publicList,projectList,unassigned,projectFilter,mcpConfig,dark,dateFmt,agentOptions,doConnect,openConn,doSearch,doClear,pickTag,openEditor,
+      saveEditor,doDelete,doBatchDelete,togglePin,openHistory,restore,openRelated,exportData,pickImport,loadReport,doSupersede,loadTrash,loadPublic,loadProjects,enterProject,togglePublic,restoreTrash,copyConfig,downloadBackup,toggleDark,loadGraph,fmtSize,refresh};
+  },
+  template: `
+  <n-layout has-sider>
+    <n-layout-sider class="sider" width="220" style="background:#fff;border-right:1px solid #ececec" content-style="display:flex;flex-direction:column">
+      <div class="logo"><span class="mark">记</span>共享记忆库 V5</div>
+      <n-menu :options="MENU" v-model:value="view" />
+      <div style="margin-top:auto;padding:16px 20px;color:#b0b0b0;font-size:12px;line-height:1.8">本地向量模型<br>BAAI/bge-small-zh-v1.5<br>数据存于服务端</div>
+    </n-layout-sider>
+    <n-layout>
+      <n-layout-header style="height:64px;padding:0 28px;display:flex;align-items:center;justify-content:space-between;background:rgba(250,250,250,.85)">
+        <span style="font-size:19px;font-weight:700;letter-spacing:1px">{{TITLES[view]}}</span>
+        <n-space align="center">
+          <n-tag size="small" round>{{connected?'已连接':'未连接'}}</n-tag>
+          <n-button size="small" @click="toggleDark">{{dark?'浅色':'深色'}}</n-button><n-button size="small" @click="openConn">连接设置</n-button>
+        </n-space>
+      </n-layout-header>
+      <n-layout-content style="padding:8px 28px 28px;background:#fafafa">
+      <div style="max-width:1180px;margin:0 auto">
+        <n-empty v-if="!connected" description="打开连接设置，填入 V5 管理员密钥" style="padding:80px 0"/>
+
+        <template v-else-if="view==='mem'">
+        <n-card style="margin-bottom:16px" content-style="padding:22px 26px"><div style="display:flex;flex-wrap:wrap">
+          <div class="stat-cell"><div class="stat-label">记忆总数</div><div class="stat-num">{{stats.total}}</div></div>
+          <div class="stat-cell"><div class="stat-label">向量索引</div><div class="stat-num">{{stats.vectors}}</div><div style="color:#b0b0b0;font-size:12px;margin-top:2px">{{stats.model}}</div></div>
+          <div class="stat-cell"><div class="stat-label">来源 AGENT</div><div class="stat-num">{{stats.agents.length||'—'}}</div></div>
+        </div></n-card>
+        <n-card title="记忆列表">
+          <template #header-extra><n-space>
+            <n-button @click="pickImport">导入</n-button><n-button @click="exportData('json')">导出完整 JSON（含历史和回收站）</n-button>
+            <n-button @click="exportData('md')">导出 Markdown</n-button>
+            <n-button type="primary" @click="openEditor(null)">＋ 新建记忆</n-button>
+          </n-space></template>
+          <n-space style="margin-bottom:8px" :wrap="false">
+            <n-input v-model:value="query" placeholder="按关键词或语义搜索" clearable @keyup.enter="doSearch" style="flex:1"/>
+            <n-select v-model:value="filter" :options="agentOptions" style="width:190px" @update:value="doSearch"/>
+            <n-button type="primary" @click="doSearch">搜索</n-button>
+            <n-button @click="doClear">清除</n-button>
+          </n-space>
+          <n-space v-if="projectFilter" align="center" style="margin:6px 0"><n-tag closable @close="projectFilter='';refresh()">项目：{{projectFilter}}</n-tag><span style="color:#909399;font-size:13px">只看这个项目的记忆（搜索时含公共层）</span></n-space>
+          <n-space v-if="tagFilter || checked.length" align="center" style="margin:6px 0">
+            <n-tag v-if="tagFilter" closable @close="pickTag(tagFilter)">标签：{{tagFilter}}</n-tag>
+            <template v-if="checked.length">
+              <span style="color:#909399;font-size:13px">已选 {{checked.length}} 条</span>
+              <n-button size="small" ghost @click="doBatchDelete">批量删除</n-button>
+            </template>
+          </n-space>
+          <n-spin :show="loading">
+            <n-empty v-if="!memories.length && !loading" description="没有符合条件的记忆" style="padding:36px 0"/>
+            <div v-for="m in memories" :key="m.id" class="mem">
+              <div class="meta">
+                <n-checkbox :checked="checked.includes(m.id)" @update:checked="v=>checked=v?[...checked,m.id]:checked.filter(x=>x!==m.id)"/>
+                <span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span>
+                <span>{{dateFmt.format(m.updated_at*1000)}}</span>
+                <n-tag v-if="m.project" size="small" style="cursor:pointer" @click="enterProject(m.project)">{{m.project}}</n-tag><n-tag size="small">{{ ({public:"公共",project:"项目共享",agent:"私有",session:"会话"})[m.layer] }}</n-tag><n-tag v-if="m.pinned" size="small">置顶</n-tag>
+                <span>重要度 {{Math.round((m.importance??0.5)*100)}}%</span>
+                <span>被引用 {{m.access_count||0}} 次</span>
+                <span v-if="m.score!==undefined">相关度 {{m.score}}</span>
+              </div>
+              <p class="mem-body">{{m.content}}</p>
+              <n-space v-if="m.tags && m.tags.length" size="small" style="margin-bottom:8px">
+                <n-tag v-for="t in m.tags" :key="t" size="small" style="cursor:pointer" @click="pickTag(t)">{{t}}</n-tag>
+              </n-space>
+              <n-space size="small">
+                <n-button size="small" @click="togglePublic(m)">{{m.layer==='public'?'移出公共层':'设为公共'}}</n-button><n-button size="small" @click="togglePin(m)">{{m.pinned?'取消置顶':'置顶'}}</n-button>
+                <n-button size="small" @click="openRelated(m)">相关记忆</n-button>
+                <n-button size="small" @click="openEditor(m)">编辑</n-button>
+                <n-button size="small" @click="openHistory(m)">历史版本</n-button>
+                <n-button size="small" ghost @click="doDelete(m)">删除</n-button>
+              </n-space>
+            </div>
+          </n-spin>
+          <n-space v-if="!searching" justify="end" align="center" style="margin-top:14px">
+            <n-button size="small" :disabled="page===1" @click="page--;refresh()">上一页</n-button>
+            <span style="color:#909399;font-size:13px">第 {{page}} 页</span>
+            <n-button size="small" :disabled="!hasNext" @click="page++;refresh()">下一页</n-button>
+          </n-space>
+        </n-card>
+        </template>
+
+        <template v-else-if="view==='public'">
+        <n-card title="公共层记忆">
+          <template #header-extra><n-space><n-button size="small" @click="loadPublic">刷新</n-button><n-button size="small" type="primary" @click="openEditor(null);editor.layer='public'">＋ 新建公共记忆</n-button></n-space></template>
+          <p style="color:#909399;font-size:13px;margin-top:0">公共层由管理员维护。搜索最多补充两条相关规则，任务启动时使用 memory_context 单独加载规则。</p>
+          <n-empty v-if="!publicList.length" description="公共层还是空的，在记忆列表里点「设为公共」添加"/>
+          <div v-for="m in publicList" :key="m.id" class="mem">
+            <div class="meta"><span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span><span>{{dateFmt.format(m.updated_at*1000)}}</span><span>被引用 {{m.access_count||0}} 次</span></div>
+            <p class="mem-body">{{m.content}}</p>
+            <n-space size="small">
+              <n-button size="small" @click="openEditor(m)">编辑</n-button>
+              <n-button size="small" @click="openRelated(m)">相关记忆</n-button>
+              <n-button size="small" ghost @click="togglePublic(m)">移出公共层</n-button>
+            </n-space>
+          </div>
+        </n-card>
+        </template>
+
+        <template v-else-if="view==='projects'">
+        <n-card title="项目记忆空间">
+          <template #header-extra><n-space><n-button size="small" @click="loadProjects">刷新</n-button><n-button size="small" type="primary" @click="openEditor(null)">＋ 新建项目记忆</n-button></n-space></template>
+          <p style="color:#909399;font-size:13px;margin-top:0">每个项目一个独立空间，获得授权的 Agent 可共享项目层记忆；Agent 写入时带 project 字段即可自己路由，搜索带 project 只看该项目加公共层。未归类记忆 {{unassigned}} 条。</p>
+          <n-empty v-if="!projectList.length" description="还没有项目记忆，新建时填所属项目即可创建"/>
+          <n-grid cols="1 760:2 1100:3" x-gap="16" y-gap="16">
+            <n-gi v-for="pr in projectList" :key="pr.project">
+              <n-card hoverable style="cursor:pointer" @click="enterProject(pr.project)">
+                <div style="font-size:17px;font-weight:700;margin-bottom:10px">{{pr.project}}</div>
+                <div class="meta"><span>{{pr.count}} 条记忆</span><span>{{pr.agents}} 个 Agent</span><span>被引用 {{pr.access}} 次</span></div>
+                <div class="meta" style="margin-top:6px">最近更新 {{dateFmt.format(pr.last_at*1000)}}</div>
+              </n-card>
+            </n-gi>
+          </n-grid>
+        </n-card>
+        </template>
+
+        <template v-else-if="view==='report'">
+        <n-spin :show="loading">
+        <n-card title="记忆健康" style="margin-bottom:16px">
+          <template #header-extra><n-button size="small" @click="loadReport">重新检查</n-button></template>
+          <div v-if="report" style="display:flex;flex-wrap:wrap">
+            <div class="stat-cell"><div class="stat-label">活跃记忆</div><div class="stat-num">{{report.active}}</div></div>
+            <div class="stat-cell"><div class="stat-label">已被取代</div><div class="stat-num">{{report.superseded}}</div></div>
+            <div class="stat-cell"><div class="stat-label">已过期</div><div class="stat-num">{{report.expired}}</div></div>
+            <div class="stat-cell"><div class="stat-label">90 天未被引用</div><div class="stat-num">{{report.stale_never_accessed_90d}}</div></div>
+          </div>
+          <p style="color:#909399;font-size:13px;margin:14px 0 0">只报告不自动删除，处理前由你确认。</p>
+        </n-card>
+        <n-card title="疑似重复 / 疑似冲突">
+          <n-empty v-if="report && !report.near_duplicate_pairs.length" description="没有发现高度相似的记忆对"/>
+          <div v-for="(p,i) in (report?report.near_duplicate_pairs:[])" :key="i" class="mem">
+            <n-space align="center">
+              <span style="font-weight:600">#{{p.ids[0]}} ↔ #{{p.ids[1]}}</span>
+              <n-tag size="small">向量距离 {{p.distance}}</n-tag>
+              <span style="color:#909399;font-size:13px">距离越小越像，可能是重复，也可能是新旧冲突</span>
+              <n-button size="small" @click="openRelated({id:p.ids[0]})">查看相关</n-button><n-button size="small" @click="doSupersede(p)">保留较新，取代较旧</n-button>
+            </n-space>
+          </div>
+        </n-card>
+        </n-spin>
+        </template>
+
+        <template v-else-if="view==='analytics'">
+        <n-spin :show="loading">
+        <template v-if="analytics">
+        <n-card style="margin-bottom:16px" content-style="padding:22px 26px"><div style="display:flex;flex-wrap:wrap">
+          <div class="stat-cell"><div class="stat-label">总引用次数</div><div class="stat-num">{{analytics.counts.total_access}}</div></div>
+          <div class="stat-cell"><div class="stat-label">置顶</div><div class="stat-num">{{analytics.counts.pinned}}</div></div>
+          <div class="stat-cell"><div class="stat-label">从未被引用</div><div class="stat-num">{{analytics.counts.never_accessed}}</div></div>
+          <div class="stat-cell"><div class="stat-label">数据库大小</div><div class="stat-num">{{fmtSize(analytics.db_size)}}</div></div>
+        </div></n-card>
+        <n-grid cols="1 900:2" x-gap="16" y-gap="16">
+          <n-gi><n-card title="近 30 天新增"><div id="growthChart" class="chart"></div></n-card></n-gi>
+          <n-gi><n-card title="热门标签"><div id="tagChart" class="chart"></div>
+            <n-space size="small" style="margin-top:8px">
+              <n-tag v-for="t in analytics.tags" :key="t.tag" size="small" style="cursor:pointer" @click="pickTag(t.tag)">{{t.tag}} · {{t.count}}</n-tag>
+            </n-space></n-card></n-gi>
+          <n-gi><n-card title="最常被引用的记忆">
+            <div v-for="m in analytics.top_accessed" :key="m.id" class="mem">
+              <div class="meta"><span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span><span>被引用 {{m.access_count}} 次</span></div>
+              <p class="mem-body" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">{{m.content}}</p>
+            </div>
+          </n-card></n-gi>
+          <n-gi><n-card title="备份">
+            <n-empty v-if="!analytics.backups.length" description="暂无备份记录"/>
+            <div v-for="b in analytics.backups" :key="b.name" class="mem">
+              <div class="meta"><span style="color:#111">{{b.name}}</span><span>{{fmtSize(b.size)}}</span><span>{{dateFmt.format(b.mtime*1000)}}</span><n-button size="tiny" @click="downloadBackup(b.name)">下载</n-button></div>
+            </div>
+            <p style="color:#909399;font-size:13px">每天自动备份，保留最近 14 份。</p>
+          </n-card></n-gi>
+        </n-grid>
+        </template>
+        </n-spin>
+        </template>
+
+        <template v-else-if="view==='graph'">
+        <n-card title="记忆关系图谱">
+          <template #header-extra><n-space align="center">
+            <span style="color:#909399;font-size:13px">相似度阈值</span>
+            <n-slider v-model:value="graphThreshold" :min="0.3" :max="0.85" :step="0.05" style="width:160px" @update:value="loadGraph"/>
+            <span>{{graphThreshold.toFixed(2)}}</span>
+          </n-space></template>
+          <n-spin :show="loading"><div id="graphChart"></div></n-spin>
+          <p style="color:#909399;font-size:13px;margin:8px 0 0">节点大小按被引用次数，颜色深浅区分 Agent，点节点看相关记忆，可拖动缩放。</p>
+        </n-card>
+        </template>
+
+        <template v-else-if="view==='agents'">
+        <n-card title="来源 Agent">
+          <div v-for="a in stats.agents" :key="a.agent" class="mem">
+            <n-space align="center" justify="space-between">
+              <span style="font-weight:600;font-size:15px">{{a.agent}}</span>
+              <n-space align="center"><n-tag size="small">{{a.count}} 条记忆</n-tag>
+              <n-button size="small" @click="filter=a.agent;view='mem';doSearch()">只看这个 Agent</n-button></n-space>
+            </n-space>
+          </div>
+          <n-empty v-if="!stats.agents.length" description="暂无 Agent 写入记忆"/>
+        </n-card>
+        </template>
+
+        <template v-else-if="view==='trash'">
+        <n-card title="回收站">
+          <template #header-extra><n-button size="small" @click="loadTrash">刷新</n-button></template>
+          <n-empty v-if="!trashList.length" description="回收站是空的"/>
+          <div v-for="m in trashList" :key="m.id" class="mem">
+            <div class="meta"><span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span><span>删除于 {{dateFmt.format(m.updated_at*1000)}}</span></div>
+            <p class="mem-body">{{m.content}}</p>
+            <n-button size="small" type="primary" @click="restoreTrash(m)">恢复</n-button>
+          </div>
+        </n-card>
+        </template>
+
+        <template v-else-if="view==='guide'">
+        <n-card title="接入指南" style="margin-bottom:16px">
+          <p style="line-height:1.9;margin:0">MCP 地址：<code>你的服务器地址/memory/mcp</code><br>
+          REST 地址：<code>你的服务器地址/memory/</code>（write / search / list / update / delete / stats）<br>
+          鉴权：请求头 <code>Authorization: Bearer 你的API密钥</code>。每个 Agent 使用单独密钥。管理员密钥仅用于后台。旧密钥只读。</p>
+        </n-card>
+        <n-card title="MCP 配置示例（Codex / Claude Code 等）">
+          <pre style="background:#111;color:#eee;padding:18px;border-radius:12px;overflow:auto;line-height:1.7;font-size:13px">{{mcpConfig}}</pre>
+          <n-button type="primary" @click="copyConfig">复制配置</n-button>
+          <p style="color:#909399;font-size:13px">把 YOUR_API_KEY 换成你的密钥。使用 memory_context 加载项目上下文，memory_handoff 写入交接。指定 project 可共享，省略则默认私有。</p>
+        </n-card>
+        </template>
+      </div>
+      </n-layout-content>
+    </n-layout>
+  </n-layout>
+
+  <n-modal v-model:show="showConn" preset="card" title="连接设置" style="width:min(460px,92vw)">
+    <n-form label-placement="top">
+      <n-form-item label="API 密钥"><n-input v-model:value="connForm.key" type="password" show-password-on="click" placeholder="粘贴 API 密钥"/></n-form-item>
+      <n-checkbox v-model:checked="connForm.remember">仅在当前标签页记住管理员密钥</n-checkbox>
+    </n-form>
+    <template #footer><n-space justify="end"><n-button @click="showConn=false">取消</n-button><n-button type="primary" @click="doConnect">连接</n-button></n-space></template>
+  </n-modal>
+
+  <n-modal v-model:show="showEditor" preset="card" :title="editor.id?'编辑记忆 #'+editor.id:'新建记忆'" style="width:min(640px,92vw)">
+    <n-form label-placement="top">
+      <n-form-item v-if="!editor.id" label="来源 Agent"><n-input v-model:value="editor.agent"/></n-form-item>
+      <n-form-item label="记忆内容"><n-input v-model:value="editor.content" type="textarea" :rows="8" maxlength="20000" show-count/></n-form-item>
+      <n-form-item label="所属项目"><n-input v-model:value="editor.project" placeholder="如 demo / docs，留空为通用记忆"/></n-form-item>
+      <n-form-item label="标签"><n-input v-model:value="editor.tags" placeholder="多个标签可用逗号分隔"/></n-form-item>
+      <n-form-item label="重要度"><n-slider v-model:value="editor.importance" :step="5" style="flex:1"/><span style="margin-left:12px">{{editor.importance}}%</span></n-form-item>
+      <n-space align="center"><n-select v-model:value="editor.layer" style="width:130px" :options="scopeOptions"/><n-input v-if="editor.layer==='session'" v-model:value="editor.session_id" placeholder="会话标识"/><n-switch v-model:value="editor.pinned" style="margin-left:16px"/><span>置顶（不随时间衰减）</span>
+      <template v-if="editor.layer!=='session'"><span style="margin-left:16px">过期天数（0 不改）</span><n-input-number v-model:value="editor.expiresDays" :min="0" :max="3650" style="width:110px"/></template></n-space>
+    </n-form>
+    <template #footer><n-space justify="end"><n-button @click="showEditor=false">取消</n-button><n-button type="primary" @click="saveEditor">保存</n-button></n-space></template>
+  </n-modal>
+
+  <n-modal v-model:show="showHistory" preset="card" :title="historyOf?'历史版本 #'+historyOf.id:'历史版本'" style="width:min(640px,92vw)">
+    <n-empty v-if="!historyList.length" description="这条记忆还没有历史版本"/>
+    <div v-for="(v,i) in historyList" :key="i" class="mem">
+      <div class="meta">{{dateFmt.format(v.archived_at*1000)}}</div>
+      <p class="mem-body">{{v.content}}</p>
+      <n-button size="small" @click="restore(v)">恢复此版本</n-button>
+    </div>
+  </n-modal>
+
+  <n-modal v-model:show="showRelated" preset="card" :title="relatedOf?'与 #'+relatedOf.id+' 相关的记忆':'相关记忆'" style="width:min(680px,92vw)">
+    <n-empty v-if="!relatedList.length" description="没有找到相关记忆"/>
+    <div v-for="m in relatedList" :key="m.id" class="mem">
+      <div class="meta"><span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span><n-tag size="small">距离 {{m.distance}}</n-tag></div>
+      <p class="mem-body">{{m.content}}</p>
+    </div>
+  </n-modal>
+  `
+};
+
+const App = {
+  template: `<n-config-provider :theme="darkTheme" :theme-overrides="{common:{borderRadius:'8px',borderRadiusSmall:'6px',primaryColor:'#111',primaryColorHover:'#333',primaryColorPressed:'#000',primaryColorSuppl:'#333',infoColor:'#111',successColor:'#111',warningColor:'#666',errorColor:'#111'}}"><n-message-provider><n-dialog-provider><root/></n-dialog-provider></n-message-provider></n-config-provider>`,
+  components:{Root},
+  setup(){ const darkTheme=Vue.ref(localStorage.getItem("memdark")==="1"?naive.darkTheme:null); const orig=window.__setDark; window.__setDark=v=>{ if(orig) orig(v); darkTheme.value=v?naive.darkTheme:null; }; return {darkTheme}; }
+};
+const app = createApp(App);
+app.use(naive);
+app.mount("#app");
 </script>
 </body>
 </html>
