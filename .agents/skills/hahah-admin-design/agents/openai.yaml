@@ -1,0 +1,4 @@
+interface:
+  display_name: "Hahah 管理端设计"
+  short_description: "统一记忆管理端的布局与设计变量，检查响应式页面、深色模式和键盘交互"
+  default_prompt: "使用 $hahah-admin-design 改进记忆管理端，并按项目设计规范验证窄屏、桌面及深色模式。"

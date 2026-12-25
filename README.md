@@ -2,6 +2,12 @@
 
 多 Agent 长期记忆服务，提供 REST、MCP 和 Web 管理页。SQLite 保存正文和历史，FTS5 与 sqlite-vec 进行混合检索，长文本额外使用重叠分块。
 
+## 管理端设计与验收
+
+项目根目录的 [DESIGN.md](DESIGN.md) 说明设计变量、24 栏布局、间距和断点。管理页仍由服务端直接返回 admin.html，无需前端构建。项目 Skill 位于 [.agents/skills/hahah-admin-design](.agents/skills/hahah-admin-design/SKILL.md)，可调用 `$hahah-admin-design` 检查设计与交互。
+
+已安装 V5.2 的环境可先备份 admin.html，直接替换页面文件，再刷新浏览器。保留已有数据库、角色和密钥，无需执行初始化脚本。视觉回归仅使用合成数据，开发测试所需的 Playwright 不属于服务端依赖。
+
 ## V5.2 自动钩子
 
 服务端统一处理项目权限、格式校验、分类、事务去重、站内通知和交接。管理页「自动整理 → 自动钩子」可查看会话、成果、变更和投递重试。旧客户端仍可用原工具，传 project 的 list、context、search、related、write、handoff 会附带最近 5 条变更。没有客户端会话事件时，服务端无法主动感知对话的开始或结束，也不会从聊天记录猜测成果。

@@ -1,0 +1,403 @@
+// 所有请求由本地合成数据接管。测试不访问真实服务器，截图目录由调用者指定。
+const { chromium } = require("playwright");
+const path = require("node:path");
+const out = path.resolve(process.argv[3] || "work/ui-review");
+const source = path.resolve(process.argv[2] || "admin.html");
+const fs = require("fs"),
+  assert = require("assert");
+const admin = fs.readFileSync(source, "utf8");
+fs.mkdirSync(out, { recursive: true });
+const samples = [
+  [
+    "Codex",
+    "项目交接时，先记录已完成的任务和验证结果，再列出待确认的问题。下一位 Agent 可以通过项目上下文继续工作。",
+    "shared-memory",
+    ["开发规范", "协作"],
+    "project",
+  ],
+  [
+    "Muse",
+    "用户偏好简洁的中文回答。技术方案先给结论，再说明具体步骤，涉及代码时附上可运行的示例。",
+    "",
+    ["用户偏好", "语言"],
+    "public",
+  ],
+  [
+    "Codex",
+    "记忆检索采用全文匹配与向量相似度融合排序，项目别名统一转换为标准名称后再进行筛选。",
+    "shared-memory",
+    ["混合检索", "向量"],
+    "project",
+  ],
+  [
+    "Muse",
+    "本周设计评审优先检查移动端导航和详情阅读体验，确认键盘操作可覆盖主要流程。",
+    "design-system",
+    ["设计评审", "移动端"],
+    "project",
+  ],
+  ["Writer", "完成工作后生成简短的变更清单，按模块记录测试范围和遗留问题。", "", ["工作习惯"], "agent"],
+  ["Muse", "整理读书笔记时，保留书名、章节和页码。", "reading", ["读书笔记"], "project"],
+];
+const projects = ["shared-memory", "design-system", "reading", "daily-notes", "research"].map(
+  (project, i) => ({
+    project,
+    count: [26, 19, 12, 10, 7][i],
+    agents: 2,
+    access: 8,
+    last_at: Date.now() / 1000 - 5000,
+  }),
+);
+const now = Math.floor(Date.now() / 1000);
+let rows = Array.from({ length: 13 }, (_, i) => {
+  const [agent, content, project, tags, layer] = samples[i % 6];
+  return {
+    id: 128 - i,
+    project,
+    agent,
+    content,
+    tags,
+    layer,
+    access_count: 12 - i,
+    importance: 0.85,
+    pinned: i == 0 || i == 1,
+    created_at: now - 87123,
+    updated_at: now - [300, 1080, 3600, 7200, 14400, 18000][i % 6],
+    revision: "r" + i,
+  };
+});
+let requests = [];
+const fixtures = {
+  organization: {
+    hooks: {
+      open: 2,
+      tasks: 12,
+      events: 8,
+      webhooks: 0,
+      retrying: 0,
+      recent: [{ project: "demo", kind: "created", mid: 10, created: now }],
+    },
+    batch: 12,
+    policy: { enabled: true, archive_days: 90, merge_enabled: true, archive_enabled: true },
+    counts: { active: 92 },
+    total: 92,
+    can_undo: true,
+    briefs: rows
+      .filter((r) => r.project)
+      .slice(0, 4)
+      .map((r) => ({ mid: r.id, excerpt: r.content, project: r.project })),
+    events: [{ id: 12, started: now, job: "startup", status: "success", summary: '{"excerpts":4}' }],
+    changes: [],
+  },
+  stats: {
+    identity: "admin",
+    version: "5.2.0",
+    vector_ready: true,
+    vectors: 92,
+    total: 92,
+    public_count: 18,
+    agents: ["Codex", "Muse", "Writer"].map((agent, i) => ({ agent, count: 30 + i })),
+  },
+  projects: { projects },
+  neighbors: { neighbors: rows.slice(1, 3) },
+  history: { versions: [rows[1]] },
+  "consolidation-report": {
+    active: 92,
+    expired: 0,
+    superseded: 1,
+    stale_never_accessed_90d: 0,
+    near_duplicate_pairs: [{ ids: [127, 128], distance: 0.12 }],
+  },
+  analytics: {
+    counts: { total_access: 123, pinned: 18, never_accessed: 3 },
+    db_size: 5689320,
+    backups: [],
+    tags: [{ tag: "设计", count: 4 }],
+    top_accessed: rows.slice(0, 2),
+    growth: [{ date: "2026-01-12", count: 4 }],
+  },
+  graph: { nodes: rows, edges: rows.slice(1).map((n) => ({ source: 128, target: n.id })) },
+  trash: { memories: [rows[0]] },
+  update: { memory: rows[0] },
+  write: { memory: rows[0] },
+};
+(async () => {
+  const browser = await chromium.launch({
+    ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}),
+    headless: true,
+  });
+  try {
+    const p = await browser.newPage({ viewport: { width: 1440, height: 960 }, locale: "zh-CN" });
+    p.setDefaultTimeout(5000);
+    let errors = [];
+    p.on("pageerror", (e) => {
+      console.log(e.stack);
+      errors.push(e.message);
+    });
+    await p.route("**/*", (route) => {
+      const u = new URL(route.request().url());
+      if (u.origin !== "https://ui.test") {
+        errors.push("unexpected external request");
+        return route.abort();
+      }
+      const op = u.pathname.split("/").at(-1),
+        params = u.searchParams;
+      if (op === "admin") return route.fulfill({ contentType: "text/html; charset=utf-8", body: admin });
+      requests.push(op);
+      let result = fixtures[op] || {};
+      if (["list", "search"].includes(op))
+        result = {
+          memories: rows
+            .filter(
+              (x) =>
+                ["layer", "project", "agent"].every((k) => !params.get(k) || x[k] === params.get(k)) &&
+                (!params.get("q") || x.content.includes(params.get("q"))),
+            )
+            .slice(+params.get("offset")),
+        };
+      return route.fulfill({ json: { ok: true, ...result } });
+    });
+    await p.goto("https://ui.test/memory/admin");
+    const shot = async (name) => p.screenshot({ path: path.join(out, name + ".png") });
+    const click = (a, v) =>
+      p
+        .locator('[data-act="' + a + '"]' + (v != null ? '[data-v="' + v + '"]' : ""))
+        .filter({ visible: true })
+        .first()
+        .click();
+    await shot("login");
+    await p.fill("#secret", "fake");
+    await p.locator("#auth .primary").click();
+    await p.waitForSelector(".record");
+    // 测量语义色配对，明暗两套主题均需满足项目的 4.5:1 文字对比度目标。
+    async function contrast() {
+      const results = await p.evaluate(() => {
+        const root = getComputedStyle(document.documentElement);
+        const luminance = (name) => {
+          const hex = root
+            .getPropertyValue("--" + name)
+            .trim()
+            .slice(1);
+          const value =
+            hex.length === 3
+              ? hex
+                  .split("")
+                  .map((v) => v + v)
+                  .join("")
+              : hex;
+          const parts = value.match(/../g).map((pair) => {
+            const v = parseInt(pair, 16) / 255;
+            return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+          });
+          return parts[0] * 0.2126 + parts[1] * 0.7152 + parts[2] * 0.0722;
+        };
+        const pairs = [
+          ["ink", "canvas"],
+          ["ink", "panel"],
+          ["muted", "rail"],
+          ["faint", "selected"],
+          ["muted", "soft"],
+          ["on-accent", "accent"],
+          ["on-accent", "accent-hover"],
+          ["secondary", "panel"],
+        ];
+        return pairs.map(([fg, bg]) => {
+          const a = luminance(fg),
+            b = luminance(bg);
+          return [fg, bg, (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)];
+        });
+      });
+      for (const [fg, bg, ratio] of results) assert(ratio >= 4.5, fg + "/" + bg + " ratio " + ratio);
+      console.log("contrast min", Math.min(...results.map((x) => x[2])).toFixed(2));
+    }
+    await contrast();
+    await shot("desktop");
+    const checkWidth = async (name) => {
+      const over = await p.evaluate(() =>
+        [
+          document.documentElement,
+          ...document.querySelectorAll(
+            ".columns,.details,.title,.toolbar,.record,.detailhead,.listhead,.modal,.metrics,.hook-stats,.tabs,dialog",
+          ),
+        ]
+          .filter((e) => e.clientWidth > 0 && e.scrollWidth - e.clientWidth > 1)
+          .map((e) => e.className || e.tagName),
+      );
+      assert.deepStrictEqual(over, [], name + " overflow " + over.join(","));
+    };
+    const setWidth = async (w) => {
+      await p.setViewportSize({ width: w, height: 900 });
+      await p.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
+    };
+    await p.keyboard.press("Control+k");
+    assert(await p.locator("#q").evaluate((x) => x === document.activeElement));
+    await p.selectOption("#project", "shared-memory");
+    await p.waitForSelector("[data-act=clear]");
+    assert.equal(await p.locator("#project").inputValue(), "shared-memory");
+    await click("clear");
+    await p.waitForSelector(".record");
+    await p.fill("#q", "absent-xyz");
+    await p.press("#q", "Enter");
+    await p.waitForSelector(".list .empty");
+    await click("clear");
+    await p.waitForSelector(".record");
+    await p.waitForSelector(".details");
+    await click("tab", 1);
+    await p.waitForSelector("[data-act=related]");
+    await click("tab", 2);
+    await p.waitForSelector("[data-act=revision]");
+    await click("tab", 0);
+    await click("edit");
+    await p.click("#editor .primary");
+    await p.waitForSelector("dialog", { state: "hidden" });
+    await click("new");
+    await p.fill("[name=content]", "test");
+    await p.click("#editor .primary");
+    await p.waitForSelector("dialog", { state: "hidden" });
+    await p.fill("#q", "项目");
+    await p.press("#q", "Enter");
+    await p.waitForSelector(".record");
+    await click("clear");
+    await p.waitForSelector(".record");
+    await click("next");
+    await click("prev");
+    await p.check("#all");
+    await click("batch");
+    await click("close");
+    await p.waitForSelector("#toast", { state: "hidden" });
+    await p.uncheck("#all");
+    await click("theme");
+    await p.mouse.move(1, 1);
+    await contrast();
+    await shot("dark");
+    await click("theme");
+    await click("view", "organization");
+    await p.waitForSelector("[data-act=settings]");
+    await p.waitForSelector("#hookStatus");
+    assert((await p.innerText("#hookStatus")).includes("站内通知已开启"));
+    await shot("center");
+    await click("settings");
+    await p.click("#settingsForm .primary");
+    await p.waitForSelector("dialog", { state: "hidden" });
+    await click("runJob");
+    await click("undoJob");
+    await click("close");
+    await p.waitForSelector("#toast", { state: "hidden" });
+    for (let v of ["projects", "agents", "report", "analytics", "graph", "trash", "guide", "public", "mem"]) {
+      await click("view", v);
+      await p.waitForTimeout(140);
+      if (v === "graph") {
+        await p.locator("circle").first().click();
+        await p.waitForSelector("#nodeInfo b");
+        await shot("graph");
+      }
+      if (v === "report") {
+        await click("compare");
+        await click("close");
+      }
+      assert(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth), v);
+    }
+    await p.waitForSelector("#toast", { state: "hidden" });
+    await p.setViewportSize({ width: 390, height: 844 });
+    await p.waitForTimeout(200);
+    await shot("mobile");
+    await click("select", 0);
+    await shot("detail");
+    await click("back");
+    await click("nav");
+    await click("view", "projects");
+    await click("project", "shared-memory");
+    // 验证桌面、平板与手机的布局临界点，确保焦点和选中项随内容一起保留。
+    await p.waitForSelector(".record");
+    await click("clear");
+    await p.waitForSelector(".record");
+    await click("select", 1);
+    await p.waitForSelector(".detail.show");
+    await p.keyboard.press("Escape");
+    assert(await p.locator(".record.active .open").evaluate((x) => x === document.activeElement));
+    await click("nav");
+    await p.keyboard.press("Escape");
+    assert(await p.locator(".mobile").evaluate((x) => x === document.activeElement));
+    await click("select", 1);
+    await setWidth(992);
+    assert(await p.locator(".detail").isVisible());
+    assert.equal(await p.locator(".record.active").getAttribute("data-row"), "1");
+    assert(!(await p.locator("body").evaluate((b) => b.classList.contains("reading"))));
+    await setWidth(991);
+    assert(!(await p.locator(".detail").isVisible()));
+    await setWidth(768);
+    await shot("tablet");
+    const widths = [
+      320, 360, 390, 575, 576, 767, 768, 900, 991, 992, 1080, 1199, 1200, 1366, 1440, 1599, 1600, 1920,
+    ];
+    for (let w of widths) {
+      await setWidth(w);
+      await checkWidth("mem " + w);
+      assert.equal(await p.locator("aside").isVisible(), w >= 1200);
+      assert.equal(await p.locator(".detail").isVisible(), w >= 992);
+      if (w < 992) {
+        await click("select", 0);
+        await checkWidth("detail " + w);
+        await click("back");
+      }
+      if (w < 768) {
+        const small = await p.evaluate(() =>
+          [...document.querySelectorAll(".title button,.filter-slot,header button,.search button")]
+            .filter((b) => b.offsetWidth > 0 && (b.offsetHeight < 44 || b.offsetWidth < 44))
+            .map((b) => b.className),
+        );
+        assert.deepStrictEqual(small, [], "touch sizes " + w + " " + small.join(","));
+      }
+    }
+    console.log("breakpoints and keyboard OK", widths.join(","));
+    await setWidth(360);
+    for (let v of [
+      "projects",
+      "agents",
+      "organization",
+      "report",
+      "analytics",
+      "graph",
+      "trash",
+      "guide",
+      "public",
+      "mem",
+    ]) {
+      await click("nav");
+      await click("view", v);
+      await p.waitForTimeout(100);
+      await checkWidth("mobile " + v);
+    }
+    await click("new");
+    await p.waitForSelector("#editor");
+    await checkWidth("mobile editor");
+    await p.keyboard.press("Escape");
+    const originalRows = rows;
+    rows = [
+      {
+        ...rows[0],
+        agent: "agent".repeat(12),
+        project: "example".repeat(9),
+        content: "EnglishLongWord".repeat(100),
+        tags: ["long-tag".repeat(14)],
+      },
+    ];
+    await click("refresh");
+    await p.waitForSelector(".record");
+    await checkWidth("long list");
+    await click("select", 0);
+    await checkWidth("long detail");
+    await click("back");
+    await setWidth(1200);
+    await checkWidth("long desktop");
+    rows = originalRows;
+    assert(!errors.length);
+    assert(requests.includes("update") && requests.includes("write") && requests.includes("search"));
+    console.log("passed");
+  } finally {
+    await browser.close();
+  }
+})().catch((e) => {
+  console.error(e);
+  process.exitCode = 1;
+});
