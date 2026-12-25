@@ -1,532 +1,2007 @@
 <!doctype html>
 <html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>共享记忆库</title>
-<script src="https://cdn.jsdelivr.net/npm/vue@3.5.13/dist/vue.global.prod.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/naive-ui@2.41.0/dist/index.prod.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/echarts@5.6.0/dist/echarts.min.js"></script>
-<style>
-html,body,#app{height:100%}
-body{margin:0;background:#fafafa;font-family:"Helvetica Neue",Arial,"Microsoft YaHei",sans-serif;color:#111}
-.n-layout{height:100vh!important}.n-layout-scroll-container{height:100%!important}
-.n-card{border-radius:16px!important;border:1px solid #ececec!important;box-shadow:0 1px 2px rgba(0,0,0,.03),0 12px 32px -12px rgba(0,0,0,.08)!important}
-.logo{height:64px;display:flex;align-items:center;gap:10px;padding:0 20px;color:#111;font-size:16px;font-weight:700;letter-spacing:1px}
-.logo .mark{width:32px;height:32px;border-radius:9px;background:#111;color:#fff;display:grid;place-items:center;font-size:15px}
-.stat-num{font-size:34px;font-weight:700;letter-spacing:-.5px;line-height:1.15;color:#111}
-.stat-label{font-size:13px;color:#8a8a8a;letter-spacing:2px}
-.stat-cell{flex:1;padding:4px 28px;min-width:150px}.stat-cell:first-child{padding-left:4px}
-.stat-cell+.stat-cell{border-left:1px solid #f0f0f0}
-.mem{padding:14px 6px;border-top:1px solid #f0f0f0}
-.mem:hover{background:#fcfcfc}
-.mem-body{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;margin:6px 0}
-.meta{color:#909399;font-size:13px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
-.chart{width:100%;height:320px}
-#graphChart{width:100%;height:calc(100vh - 230px);min-height:480px}
-@media(max-width:760px){.sider{display:none}.stat-cell{padding:8px 4px}.stat-cell+.stat-cell{border-left:none}}
-</style>
-</head>
-<body>
-<div id="app"></div>
-<script>
-const {createApp, ref, reactive, computed, onMounted, nextTick, watch} = Vue;
-const {useMessage, useDialog} = naive;
-const MENU = [
-  {label:"记忆管理",key:"mem"},{label:"公共层",key:"public"},{label:"项目记忆",key:"projects"},{label:"整理报告",key:"report"},
-  {label:"数据分析",key:"analytics"},{label:"记忆图谱",key:"graph"},{label:"来源 Agent",key:"agents"},{label:"回收站",key:"trash"},{label:"接入指南",key:"guide"}
-];
-const TITLES = {mem:"记忆管理",public:"公共层",projects:"项目记忆",report:"整理报告",analytics:"数据分析",graph:"记忆图谱",agents:"来源 Agent",trash:"回收站",guide:"接入指南"};
-
-const Root = {
-  setup() {
-    const message = useMessage(); const dialog = useDialog();
-    const view = ref("mem"); const dark = ref(localStorage.getItem("memdark")==="1"); window.__setDark=v=>{dark.value=v;localStorage.setItem("memdark",v?"1":"0");document.body.style.background=v?"#101014":"#fafafa";}; if(dark.value) document.body.style.background="#101014";
-    const key = ref(sessionStorage.getItem("memkeyV5") || "");
-    const connected = ref(false); const loading = ref(false);
-    const stats = reactive({total:"—", vectors:"—", model:"", agents:[]});
-    const query = ref(""); const filter = ref(""); const tagFilter = ref("");
-    const memories = ref([]); const page = ref(1); const pageSize = 12;
-    const hasNext = ref(false); const searching = ref(false);
-    const checked = ref([]);
-    const showConn = ref(false); const connForm = reactive({key:"", remember:false});
-    const showEditor = ref(false);
-    const editor = reactive({id:null, agent:"admin", content:"", tags:"", revision:null, importance:50, pinned:false, expiresDays:0, layer:"agent", session_id:"", project:""});
-    const showHistory = ref(false); const historyList = ref([]); const historyOf = ref(null);
-    const showRelated = ref(false); const relatedOf = ref(null); const relatedList = ref([]);
-    const trashList = ref([]); const publicList = ref([]); const projectList = ref([]); const unassigned = ref(0); const projectFilter = ref(""); const report = ref(null); const analytics = ref(null);
-    const graphThreshold = ref(0.55);
-    const dateFmt = new Intl.DateTimeFormat("zh-CN",{dateStyle:"medium",timeStyle:"short"});
-    const agentOptions = computed(() => [{label:"全部 Agent",value:""}].concat(stats.agents.map(a=>({label:a.agent+" ("+a.count+")",value:a.agent}))));
-    let charts = [];
-
-    async function api(path, payload, credential) {
-      const res = await fetch("/memory/"+path, {
-        method: payload===undefined?"GET":"POST",
-        headers: {"Authorization":"Bearer "+(credential??key.value), "Content-Type":"application/json"},
-        body: payload===undefined?undefined:JSON.stringify(payload)});
-      if (res.status===401) throw new Error("密钥无效，请检查连接设置");
-      if (res.status===409) throw new Error("这条记忆已被更新，请刷新后重试");
-      const data = await res.json();
-      if (!res.ok || data.ok===false) throw new Error(data.error||"请求失败");
-      return data;
-    }
-    function setStats(s){ stats.total=s.total; stats.vectors=s.vectors; stats.model=s.vector_ready?s.model:"向量加载中"; stats.agents=s.agents; }
-    async function refresh() {
-      if (!connected.value) return;
-      loading.value = true; checked.value = [];
-      try {
-        const params = new URLSearchParams({limit: searching.value?50:pageSize+1});
-        if (searching.value) params.set("q", query.value.trim());
-        else params.set("offset", (page.value-1)*pageSize);
-        if (filter.value) params.set("agent", filter.value);
-        if (tagFilter.value && !searching.value) params.set("tag", tagFilter.value);
-        if (projectFilter.value) params.set("project", projectFilter.value);
-        const {memories:list} = await api((searching.value?"search?":"list?")+params);
-        hasNext.value = !searching.value && list.length>pageSize;
-        memories.value = searching.value?list:list.slice(0,pageSize);
-      } catch(e){ message.error(e.message); }
-      finally{ loading.value=false; }
-    }
-    async function connect(credential) {
-      const s = await api("stats", undefined, credential);
-      if(s.identity!=="admin") throw new Error("管理后台需要 V5 管理员凭据"); key.value = credential; connected.value = true; setStats(s);
-      await refresh();
-    }
-    async function doConnect() {
-      try {
-        await connect(connForm.key.trim());
-        if (connForm.remember) sessionStorage.setItem("memkeyV5", key.value);
-        else sessionStorage.removeItem("memkeyV5");
-        showConn.value=false; message.success("连接成功");
-      } catch(e){ message.error(e.message); }
-    }
-    function toggleDark(){ window.__setDark(!dark.value); }
-    function openConn(){ connForm.key=key.value; connForm.remember=!!sessionStorage.getItem("memkeyV5"); showConn.value=true; }
-    function doSearch(){ searching.value=!!query.value.trim(); page.value=1; refresh(); }
-    function doClear(){ query.value=""; filter.value=""; tagFilter.value=""; projectFilter.value=""; searching.value=false; page.value=1; refresh(); }
-    function pickTag(t){ tagFilter.value = tagFilter.value===t?"":t; searching.value=false; page.value=1; view.value="mem"; refresh(); }
-    function openEditor(m){
-      editor.id=m?m.id:null; editor.content=m?m.content:""; editor.tags=m?m.tags.join("，"):"";
-      editor.agent=filter.value||"admin"; editor.revision=m?m.revision:null; editor.importance=Math.round((m?(m.importance??0.5):0.5)*100); editor.pinned=!!(m&&m.pinned); editor.layer=m?(m.layer||"agent"):(projectFilter.value?"project":"agent"); editor.session_id=m?.session_id||""; editor.project=m?(m.project||""):(projectFilter.value||""); editor.expiresDays=0; showEditor.value=true;
-    }
-    async function saveEditor(){
-      if (!editor.content.trim()){ message.warning("请输入记忆内容"); return; }
-      const payload={content:editor.content.trim(), tags:editor.tags.split(/[,，]/).map(t=>t.trim()).filter(Boolean), importance:editor.importance/100, pinned:editor.pinned, layer:editor.layer, session_id:editor.session_id, project:editor.project.trim()}; if(editor.expiresDays) payload.expires_days=editor.expiresDays;
-      try{
-        if (editor.id) { await api("update",{...payload,id:editor.id,expected_revision:editor.revision}); message.success("记忆已更新"); }
-        else { const r=await api("write",{...payload,agent:editor.agent.trim()||"admin"}); message.success(r.duplicate?"这条记忆已存在":"记忆已写入"); }
-        showEditor.value=false; setStats(await api("stats")); await refresh();
-      }catch(e){ message.error(e.message); }
-    }
-    function doDelete(m){
-      dialog.warning({title:"删除记忆", content:"确定删除记忆 #"+m.id+"？", positiveText:"删除", negativeText:"取消",
-        onPositiveClick: async()=>{ try{ await api("delete",{id:m.id}); message.success("已删除"); setStats(await api("stats")); await refresh(); }catch(e){ message.error(e.message); } }});
-    }
-    function doBatchDelete(){
-      dialog.warning({title:"批量删除", content:"确定删除选中的 "+checked.value.length+" 条记忆？", positiveText:"删除", negativeText:"取消",
-        onPositiveClick: async()=>{ try{ for (const id of checked.value) await api("delete",{id}); message.success("已删除"); setStats(await api("stats")); await refresh(); }catch(e){ message.error(e.message); } }});
-    }
-    async function togglePin(m){
-      try{ await api("pin",{id:m.id,pinned:!m.pinned}); await refresh(); message.success(m.pinned?"已置顶":"已取消置顶"); }
-      catch(e){ message.error(e.message); }
-    }
-    async function openHistory(m){
-      historyOf.value=m; historyList.value=[]; showHistory.value=true;
-      try{ const {versions}=await api("history?id="+m.id); historyList.value=versions; }
-      catch(e){ message.error(e.message); }
-    }
-    function restore(v){
-      dialog.info({title:"恢复历史版本", content:"恢复此版本的正文、标签及作用范围，当前内容会保留在历史中。", positiveText:"确认恢复", negativeText:"取消",
-        onPositiveClick: async()=>{ try{ await api("update",{id:historyOf.value.id,content:v.content,tags:v.tags,layer:v.layer,project:v.project,session_id:v.session_id,importance:v.importance,pinned:v.pinned,expected_revision:historyOf.value.revision}); message.success("已恢复"); showHistory.value=false; await refresh(); }catch(e){ message.error(e.message); } }});
-    }
-    async function openRelated(m){
-      relatedOf.value=m; relatedList.value=[]; showRelated.value=true;
-      try{ const {neighbors}=await api("neighbors?id="+m.id); relatedList.value=neighbors; }
-      catch(e){ message.error(e.message); }
-    }
-    function download(name, text, type){
-      const a=document.createElement("a");
-      a.href=URL.createObjectURL(new Blob([text],{type})); a.download=name; a.click();
-      URL.revokeObjectURL(a.href);
-    }
-    function pickImport(){ const i=document.createElement("input"); i.type="file"; i.accept=".json"; i.onchange=async()=>{ try{ const data=JSON.parse(await i.files[0].text()); const items=Array.isArray(data)?data:data.memories; const body=Array.isArray(data)?{memories:items}:data; const plan=await api("import",{...body,dry_run:true}); if(!window.confirm("预检完成，新增 "+plan.added+" 条，跳过 "+plan.skipped+" 条。确认导入？")) return; const r=await api("import",{...body,dry_run:false}); message.success("导入完成：新增 "+r.added+"，跳过 "+r.skipped); setStats(await api("stats")); await refresh(); }catch(e){ message.error("导入失败："+e.message); } }; i.click(); }
-    async function exportData(fmt){
-      try{
-        const data = await api("export");
-        const stamp = new Date().toISOString().slice(0,10);
-        if (fmt==="json") download("shared-memory-"+stamp+".json", JSON.stringify(data,null,2), "application/json");
-        else download("shared-memory-"+stamp+".md",
-          data.memories.filter(m=>!m.deleted).map(m=>"## #"+m.id+" · "+m.agent+(m.tags.length?" · "+m.tags.join(", "):"")+"\n\n"+m.content+"\n").join("\n"),
-          "text/markdown");
-        message.success("已导出 "+data.count+" 条");
-      }catch(e){ message.error(e.message); }
-    }
-    function doSupersede(p){ const oldId=Math.min(...p.ids), newId=Math.max(...p.ids);
-      dialog.warning({title:"取代旧记忆",content:"用 #"+newId+" 取代 #"+oldId+"？旧的将不再被搜索到，但保留历史。",positiveText:"确认取代",negativeText:"取消",
-      onPositiveClick:async()=>{ try{ await api("supersede",{old_id:oldId,new_id:newId}); message.success("已取代"); loadReport(); }catch(e){ message.error(e.message); } }}); }
-    async function loadProjects(){ try{ const d=await api("projects"); projectList.value=d.projects; unassigned.value=d.unassigned; }catch(e){ message.error(e.message); } }
-    function enterProject(name){ projectFilter.value=name; searching.value=false; query.value=""; page.value=1; view.value="mem"; refresh(); }
-    async function loadPublic(){ try{ const {memories}=await api("list?layer=public&limit=100"); publicList.value=memories; }catch(e){ message.error(e.message); } }
-    async function togglePublic(m){ try{ const to=m.layer==="public"?(m.project?"project":"agent"):"public"; await api("update",{id:m.id,content:m.content,tags:m.tags,layer:to,expected_revision:m.revision}); message.success(to==="public"?"已放入公共层，所有 Agent 都能搜到":"已移出公共层"); if(view.value==="public") loadPublic(); else refresh(); setStats(await api("stats")); }catch(e){ message.error(e.message); } }
-    async function loadTrash(){ try{ const {memories}=await api("trash"); trashList.value=memories; }catch(e){ message.error(e.message); } }
-    async function restoreTrash(m){ try{ await api("restore",{id:m.id}); message.success("已恢复"); loadTrash(); setStats(await api("stats")); }catch(e){ message.error(e.message); } }
-    const mcpConfig = JSON.stringify({mcpServers:{"shared-memory":{url:location.origin+"/memory/mcp",headers:{Authorization:"Bearer YOUR_API_KEY"}}}},null,2);
-    async function copyConfig(){ try{ await navigator.clipboard.writeText(mcpConfig); message.success("已复制"); }catch(e){ message.error("复制失败，请手动选择"); } }
-    async function loadReport(){
-      loading.value=true;
-      try{ report.value = await api("consolidation-report"); }
-      catch(e){ message.error(e.message); }
-      finally{ loading.value=false; }
-    }
-    async function downloadBackup(name){ try{ const res=await fetch("/memory/backup?name="+encodeURIComponent(name),{headers:{Authorization:"Bearer "+key.value}}); if(!res.ok) throw new Error("下载失败"); const blob=await res.blob(); const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=name; a.click(); URL.revokeObjectURL(a.href); }catch(e){ message.error(e.message); } }
-    function fmtSize(n){ return n>1048576?(n/1048576).toFixed(1)+" MB":Math.round(n/1024)+" KB"; }
-    async function loadAnalytics(){
-      loading.value=true;
-      try{
-        analytics.value = await api("analytics");
-        await nextTick(); drawAnalytics();
-      }catch(e){ message.error(e.message); }
-      finally{ loading.value=false; }
-    }
-    function drawAnalytics(){
-      charts.forEach(c=>c.dispose()); charts=[];
-      const a = analytics.value; if (!a) return;
-      const g = document.getElementById("growthChart");
-      if (g){
-        const c = echarts.init(g); charts.push(c);
-        c.setOption({tooltip:{trigger:"axis"},grid:{left:36,right:16,top:24,bottom:28},
-          xAxis:{type:"category",data:a.growth.map(x=>x.date.slice(5)),axisLine:{lineStyle:{color:"#ddd"}},axisLabel:{color:"#999"}},
-          yAxis:{type:"value",minInterval:1,splitLine:{lineStyle:{color:"#f0f0f0"}},axisLabel:{color:"#999"}},
-          series:[{type:"bar",data:a.growth.map(x=>x.count),itemStyle:{color:"#111",borderRadius:[4,4,0,0]},barMaxWidth:26}]});
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'"
+    />
+    <title>Hahah Memory · 记忆管理</title>
+    <style>
+      * {
+        box-sizing: border-box;
       }
-      const t = document.getElementById("tagChart");
-      if (t){
-        const c = echarts.init(t); charts.push(c);
-        const top = a.tags.slice(0,12).reverse();
-        c.setOption({tooltip:{},grid:{left:90,right:24,top:12,bottom:24},
-          xAxis:{type:"value",minInterval:1,splitLine:{lineStyle:{color:"#f0f0f0"}},axisLabel:{color:"#999"}},
-          yAxis:{type:"category",data:top.map(x=>x.tag),axisLine:{show:false},axisTick:{show:false},axisLabel:{color:"#555"}},
-          series:[{type:"bar",data:top.map(x=>x.count),itemStyle:{color:"#333",borderRadius:[0,4,4,0]},barMaxWidth:16,
-            label:{show:true,position:"right",color:"#999"}}]});
+      [hidden] {
+        display: none !important;
       }
-    }
-    async function loadGraph(){
-      loading.value=true;
-      try{
-        const data = await api("graph?limit=100&threshold="+graphThreshold.value);
-        await nextTick();
-        const el = document.getElementById("graphChart");
-        if (!el) return;
-        charts.forEach(c=>c.dispose()); charts=[];
-        const c = echarts.init(el); charts.push(c);
-        const agents = [...new Set(data.nodes.map(n=>n.agent))];
-        const grays = ["#111","#555","#888","#bbb","#333","#777","#aaa","#222"];
-        c.setOption({
-          tooltip:{renderMode:"richText",confine:true,extraCssText:"max-width:360px;white-space:normal;word-break:break-all;line-height:1.6",formatter:p=>p.dataType==="edge"?("相似度 "+p.data.similarity):("#"+p.data.id+" · "+p.data.agent+"<br>"+p.data.content.slice(0,180)+(p.data.content.length>180?"…":""))},
-          legend:{data:agents,textStyle:{color:"#666"},bottom:0},
-          series:[{type:"graph",layout:"force",roam:true,draggable:true,
-            zoom:1.35,force:{repulsion:650,edgeLength:[110,280],gravity:0.05},
-            categories:agents.map((a,i)=>({name:a,itemStyle:{color:grays[i%grays.length]}})),
-            data:data.nodes.map(n=>({id:String(n.id),name:"#"+n.id,category:agents.indexOf(n.agent),
-              symbolSize:17+Math.min(24,n.access_count*2)+(n.pinned?7:0),
-              agent:n.agent,content:n.content,label:{show:n.pinned||n.access_count>=3,color:"#555",fontSize:11}})),
-            links:data.edges.map(e=>({source:String(e.source),target:String(e.target),similarity:e.similarity,
-              lineStyle:{color:"#ccc",width:0.6+e.similarity*1.6,opacity:0.35+e.similarity*0.5}})),
-            emphasis:{focus:"adjacency",lineStyle:{color:"#111",width:2}}}]});
-        c.on("click", p=>{ if (p.dataType==="node") openRelated({id:Number(p.data.id)}); });
-      }catch(e){ message.error(e.message); }
-      finally{ loading.value=false; }
-    }
-    watch(view, v=>{
-      if (!connected.value) return;
-      if (v==="report") loadReport();
-      if (v==="analytics") loadAnalytics();
-      if (v==="graph") loadGraph();
-      if (v==="mem") refresh();
-      if (v==="trash") loadTrash();
-      if (v==="public") loadPublic();
-      if (v==="projects") loadProjects();
-    });
-    onMounted(()=>{ document.addEventListener("keydown",e=>{ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==="k"){ e.preventDefault(); view.value="mem"; nextTick(()=>{ const el=document.querySelector("input[placeholder*=搜索]"); if(el) el.focus(); }); } }); if (key.value) connect(key.value).catch(e=>message.error(e.message)); });
-    return {scopeOptions:[{label:"项目共享",value:"project"},{label:"作者私有",value:"agent"},{label:"会话 24h",value:"session"},{label:"公共规则",value:"public"}],view,MENU,TITLES,key,connected,loading,stats,query,filter,tagFilter,memories,page,hasNext,searching,checked,
-      showConn,connForm,showEditor,editor,showHistory,historyList,historyOf,showRelated,relatedOf,relatedList,
-      report,analytics,graphThreshold,trashList,publicList,projectList,unassigned,projectFilter,mcpConfig,dark,dateFmt,agentOptions,doConnect,openConn,doSearch,doClear,pickTag,openEditor,
-      saveEditor,doDelete,doBatchDelete,togglePin,openHistory,restore,openRelated,exportData,pickImport,loadReport,doSupersede,loadTrash,loadPublic,loadProjects,enterProject,togglePublic,restoreTrash,copyConfig,downloadBackup,toggleDark,loadGraph,fmtSize,refresh};
-  },
-  template: `
-  <n-layout has-sider>
-    <n-layout-sider class="sider" width="220" style="background:#fff;border-right:1px solid #ececec" content-style="display:flex;flex-direction:column">
-      <div class="logo"><span class="mark">记</span>共享记忆库 V5</div>
-      <n-menu :options="MENU" v-model:value="view" />
-      <div style="margin-top:auto;padding:16px 20px;color:#b0b0b0;font-size:12px;line-height:1.8">本地向量模型<br>BAAI/bge-small-zh-v1.5<br>数据存于服务端</div>
-    </n-layout-sider>
-    <n-layout>
-      <n-layout-header style="height:64px;padding:0 28px;display:flex;align-items:center;justify-content:space-between;background:rgba(250,250,250,.85)">
-        <span style="font-size:19px;font-weight:700;letter-spacing:1px">{{TITLES[view]}}</span>
-        <n-space align="center">
-          <n-tag size="small" round>{{connected?'已连接':'未连接'}}</n-tag>
-          <n-button size="small" @click="toggleDark">{{dark?'浅色':'深色'}}</n-button><n-button size="small" @click="openConn">连接设置</n-button>
-        </n-space>
-      </n-layout-header>
-      <n-layout-content style="padding:8px 28px 28px;background:#fafafa">
-      <div style="max-width:1180px;margin:0 auto">
-        <n-empty v-if="!connected" description="打开连接设置，填入 V5 管理员密钥" style="padding:80px 0"/>
-
-        <template v-else-if="view==='mem'">
-        <n-card style="margin-bottom:16px" content-style="padding:22px 26px"><div style="display:flex;flex-wrap:wrap">
-          <div class="stat-cell"><div class="stat-label">记忆总数</div><div class="stat-num">{{stats.total}}</div></div>
-          <div class="stat-cell"><div class="stat-label">向量索引</div><div class="stat-num">{{stats.vectors}}</div><div style="color:#b0b0b0;font-size:12px;margin-top:2px">{{stats.model}}</div></div>
-          <div class="stat-cell"><div class="stat-label">来源 AGENT</div><div class="stat-num">{{stats.agents.length||'—'}}</div></div>
-        </div></n-card>
-        <n-card title="记忆列表">
-          <template #header-extra><n-space>
-            <n-button @click="pickImport">导入</n-button><n-button @click="exportData('json')">导出完整 JSON（含历史和回收站）</n-button>
-            <n-button @click="exportData('md')">导出 Markdown</n-button>
-            <n-button type="primary" @click="openEditor(null)">＋ 新建记忆</n-button>
-          </n-space></template>
-          <n-space style="margin-bottom:8px" :wrap="false">
-            <n-input v-model:value="query" placeholder="按关键词或语义搜索" clearable @keyup.enter="doSearch" style="flex:1"/>
-            <n-select v-model:value="filter" :options="agentOptions" style="width:190px" @update:value="doSearch"/>
-            <n-button type="primary" @click="doSearch">搜索</n-button>
-            <n-button @click="doClear">清除</n-button>
-          </n-space>
-          <n-space v-if="projectFilter" align="center" style="margin:6px 0"><n-tag closable @close="projectFilter='';refresh()">项目：{{projectFilter}}</n-tag><span style="color:#909399;font-size:13px">只看这个项目的记忆（搜索时含公共层）</span></n-space>
-          <n-space v-if="tagFilter || checked.length" align="center" style="margin:6px 0">
-            <n-tag v-if="tagFilter" closable @close="pickTag(tagFilter)">标签：{{tagFilter}}</n-tag>
-            <template v-if="checked.length">
-              <span style="color:#909399;font-size:13px">已选 {{checked.length}} 条</span>
-              <n-button size="small" ghost @click="doBatchDelete">批量删除</n-button>
-            </template>
-          </n-space>
-          <n-spin :show="loading">
-            <n-empty v-if="!memories.length && !loading" description="没有符合条件的记忆" style="padding:36px 0"/>
-            <div v-for="m in memories" :key="m.id" class="mem">
-              <div class="meta">
-                <n-checkbox :checked="checked.includes(m.id)" @update:checked="v=>checked=v?[...checked,m.id]:checked.filter(x=>x!==m.id)"/>
-                <span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span>
-                <span>{{dateFmt.format(m.updated_at*1000)}}</span>
-                <n-tag v-if="m.project" size="small" style="cursor:pointer" @click="enterProject(m.project)">{{m.project}}</n-tag><n-tag size="small">{{ ({public:"公共",project:"项目共享",agent:"私有",session:"会话"})[m.layer] }}</n-tag><n-tag v-if="m.pinned" size="small">置顶</n-tag>
-                <span>重要度 {{Math.round((m.importance??0.5)*100)}}%</span>
-                <span>被引用 {{m.access_count||0}} 次</span>
-                <span v-if="m.score!==undefined">相关度 {{m.score}}</span>
-              </div>
-              <p class="mem-body">{{m.content}}</p>
-              <n-space v-if="m.tags && m.tags.length" size="small" style="margin-bottom:8px">
-                <n-tag v-for="t in m.tags" :key="t" size="small" style="cursor:pointer" @click="pickTag(t)">{{t}}</n-tag>
-              </n-space>
-              <n-space size="small">
-                <n-button size="small" @click="togglePublic(m)">{{m.layer==='public'?'移出公共层':'设为公共'}}</n-button><n-button size="small" @click="togglePin(m)">{{m.pinned?'取消置顶':'置顶'}}</n-button>
-                <n-button size="small" @click="openRelated(m)">相关记忆</n-button>
-                <n-button size="small" @click="openEditor(m)">编辑</n-button>
-                <n-button size="small" @click="openHistory(m)">历史版本</n-button>
-                <n-button size="small" ghost @click="doDelete(m)">删除</n-button>
-              </n-space>
-            </div>
-          </n-spin>
-          <n-space v-if="!searching" justify="end" align="center" style="margin-top:14px">
-            <n-button size="small" :disabled="page===1" @click="page--;refresh()">上一页</n-button>
-            <span style="color:#909399;font-size:13px">第 {{page}} 页</span>
-            <n-button size="small" :disabled="!hasNext" @click="page++;refresh()">下一页</n-button>
-          </n-space>
-        </n-card>
-        </template>
-
-        <template v-else-if="view==='public'">
-        <n-card title="公共层记忆">
-          <template #header-extra><n-space><n-button size="small" @click="loadPublic">刷新</n-button><n-button size="small" type="primary" @click="openEditor(null);editor.layer='public'">＋ 新建公共记忆</n-button></n-space></template>
-          <p style="color:#909399;font-size:13px;margin-top:0">公共层由管理员维护。搜索最多补充两条相关规则，任务启动时使用 memory_context 单独加载规则。</p>
-          <n-empty v-if="!publicList.length" description="公共层还是空的，在记忆列表里点「设为公共」添加"/>
-          <div v-for="m in publicList" :key="m.id" class="mem">
-            <div class="meta"><span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span><span>{{dateFmt.format(m.updated_at*1000)}}</span><span>被引用 {{m.access_count||0}} 次</span></div>
-            <p class="mem-body">{{m.content}}</p>
-            <n-space size="small">
-              <n-button size="small" @click="openEditor(m)">编辑</n-button>
-              <n-button size="small" @click="openRelated(m)">相关记忆</n-button>
-              <n-button size="small" ghost @click="togglePublic(m)">移出公共层</n-button>
-            </n-space>
-          </div>
-        </n-card>
-        </template>
-
-        <template v-else-if="view==='projects'">
-        <n-card title="项目记忆空间">
-          <template #header-extra><n-space><n-button size="small" @click="loadProjects">刷新</n-button><n-button size="small" type="primary" @click="openEditor(null)">＋ 新建项目记忆</n-button></n-space></template>
-          <p style="color:#909399;font-size:13px;margin-top:0">每个项目一个独立空间，获得授权的 Agent 可共享项目层记忆；Agent 写入时带 project 字段即可自己路由，搜索带 project 只看该项目加公共层。未归类记忆 {{unassigned}} 条。</p>
-          <n-empty v-if="!projectList.length" description="还没有项目记忆，新建时填所属项目即可创建"/>
-          <n-grid cols="1 760:2 1100:3" x-gap="16" y-gap="16">
-            <n-gi v-for="pr in projectList" :key="pr.project">
-              <n-card hoverable style="cursor:pointer" @click="enterProject(pr.project)">
-                <div style="font-size:17px;font-weight:700;margin-bottom:10px">{{pr.project}}</div>
-                <div class="meta"><span>{{pr.count}} 条记忆</span><span>{{pr.agents}} 个 Agent</span><span>被引用 {{pr.access}} 次</span></div>
-                <div class="meta" style="margin-top:6px">最近更新 {{dateFmt.format(pr.last_at*1000)}}</div>
-              </n-card>
-            </n-gi>
-          </n-grid>
-        </n-card>
-        </template>
-
-        <template v-else-if="view==='report'">
-        <n-spin :show="loading">
-        <n-card title="记忆健康" style="margin-bottom:16px">
-          <template #header-extra><n-button size="small" @click="loadReport">重新检查</n-button></template>
-          <div v-if="report" style="display:flex;flex-wrap:wrap">
-            <div class="stat-cell"><div class="stat-label">活跃记忆</div><div class="stat-num">{{report.active}}</div></div>
-            <div class="stat-cell"><div class="stat-label">已被取代</div><div class="stat-num">{{report.superseded}}</div></div>
-            <div class="stat-cell"><div class="stat-label">已过期</div><div class="stat-num">{{report.expired}}</div></div>
-            <div class="stat-cell"><div class="stat-label">90 天未被引用</div><div class="stat-num">{{report.stale_never_accessed_90d}}</div></div>
-          </div>
-          <p style="color:#909399;font-size:13px;margin:14px 0 0">只报告不自动删除，处理前由你确认。</p>
-        </n-card>
-        <n-card title="疑似重复 / 疑似冲突">
-          <n-empty v-if="report && !report.near_duplicate_pairs.length" description="没有发现高度相似的记忆对"/>
-          <div v-for="(p,i) in (report?report.near_duplicate_pairs:[])" :key="i" class="mem">
-            <n-space align="center">
-              <span style="font-weight:600">#{{p.ids[0]}} ↔ #{{p.ids[1]}}</span>
-              <n-tag size="small">向量距离 {{p.distance}}</n-tag>
-              <span style="color:#909399;font-size:13px">距离越小越像，可能是重复，也可能是新旧冲突</span>
-              <n-button size="small" @click="openRelated({id:p.ids[0]})">查看相关</n-button><n-button size="small" @click="doSupersede(p)">保留较新，取代较旧</n-button>
-            </n-space>
-          </div>
-        </n-card>
-        </n-spin>
-        </template>
-
-        <template v-else-if="view==='analytics'">
-        <n-spin :show="loading">
-        <template v-if="analytics">
-        <n-card style="margin-bottom:16px" content-style="padding:22px 26px"><div style="display:flex;flex-wrap:wrap">
-          <div class="stat-cell"><div class="stat-label">总引用次数</div><div class="stat-num">{{analytics.counts.total_access}}</div></div>
-          <div class="stat-cell"><div class="stat-label">置顶</div><div class="stat-num">{{analytics.counts.pinned}}</div></div>
-          <div class="stat-cell"><div class="stat-label">从未被引用</div><div class="stat-num">{{analytics.counts.never_accessed}}</div></div>
-          <div class="stat-cell"><div class="stat-label">数据库大小</div><div class="stat-num">{{fmtSize(analytics.db_size)}}</div></div>
-        </div></n-card>
-        <n-grid cols="1 900:2" x-gap="16" y-gap="16">
-          <n-gi><n-card title="近 30 天新增"><div id="growthChart" class="chart"></div></n-card></n-gi>
-          <n-gi><n-card title="热门标签"><div id="tagChart" class="chart"></div>
-            <n-space size="small" style="margin-top:8px">
-              <n-tag v-for="t in analytics.tags" :key="t.tag" size="small" style="cursor:pointer" @click="pickTag(t.tag)">{{t.tag}} · {{t.count}}</n-tag>
-            </n-space></n-card></n-gi>
-          <n-gi><n-card title="最常被引用的记忆">
-            <div v-for="m in analytics.top_accessed" :key="m.id" class="mem">
-              <div class="meta"><span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span><span>被引用 {{m.access_count}} 次</span></div>
-              <p class="mem-body" style="display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">{{m.content}}</p>
-            </div>
-          </n-card></n-gi>
-          <n-gi><n-card title="备份">
-            <n-empty v-if="!analytics.backups.length" description="暂无备份记录"/>
-            <div v-for="b in analytics.backups" :key="b.name" class="mem">
-              <div class="meta"><span style="color:#111">{{b.name}}</span><span>{{fmtSize(b.size)}}</span><span>{{dateFmt.format(b.mtime*1000)}}</span><n-button size="tiny" @click="downloadBackup(b.name)">下载</n-button></div>
-            </div>
-            <p style="color:#909399;font-size:13px">每天自动备份，保留最近 14 份。</p>
-          </n-card></n-gi>
-        </n-grid>
-        </template>
-        </n-spin>
-        </template>
-
-        <template v-else-if="view==='graph'">
-        <n-card title="记忆关系图谱">
-          <template #header-extra><n-space align="center">
-            <span style="color:#909399;font-size:13px">相似度阈值</span>
-            <n-slider v-model:value="graphThreshold" :min="0.3" :max="0.85" :step="0.05" style="width:160px" @update:value="loadGraph"/>
-            <span>{{graphThreshold.toFixed(2)}}</span>
-          </n-space></template>
-          <n-spin :show="loading"><div id="graphChart"></div></n-spin>
-          <p style="color:#909399;font-size:13px;margin:8px 0 0">节点大小按被引用次数，颜色深浅区分 Agent，点节点看相关记忆，可拖动缩放。</p>
-        </n-card>
-        </template>
-
-        <template v-else-if="view==='agents'">
-        <n-card title="来源 Agent">
-          <div v-for="a in stats.agents" :key="a.agent" class="mem">
-            <n-space align="center" justify="space-between">
-              <span style="font-weight:600;font-size:15px">{{a.agent}}</span>
-              <n-space align="center"><n-tag size="small">{{a.count}} 条记忆</n-tag>
-              <n-button size="small" @click="filter=a.agent;view='mem';doSearch()">只看这个 Agent</n-button></n-space>
-            </n-space>
-          </div>
-          <n-empty v-if="!stats.agents.length" description="暂无 Agent 写入记忆"/>
-        </n-card>
-        </template>
-
-        <template v-else-if="view==='trash'">
-        <n-card title="回收站">
-          <template #header-extra><n-button size="small" @click="loadTrash">刷新</n-button></template>
-          <n-empty v-if="!trashList.length" description="回收站是空的"/>
-          <div v-for="m in trashList" :key="m.id" class="mem">
-            <div class="meta"><span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span><span>删除于 {{dateFmt.format(m.updated_at*1000)}}</span></div>
-            <p class="mem-body">{{m.content}}</p>
-            <n-button size="small" type="primary" @click="restoreTrash(m)">恢复</n-button>
-          </div>
-        </n-card>
-        </template>
-
-        <template v-else-if="view==='guide'">
-        <n-card title="接入指南" style="margin-bottom:16px">
-          <p style="line-height:1.9;margin:0">MCP 地址：<code>你的服务器地址/memory/mcp</code><br>
-          REST 地址：<code>你的服务器地址/memory/</code>（write / search / list / update / delete / stats）<br>
-          鉴权：请求头 <code>Authorization: Bearer 你的API密钥</code>。每个 Agent 使用单独密钥。管理员密钥仅用于后台。旧密钥只读。</p>
-        </n-card>
-        <n-card title="MCP 配置示例（Codex / Claude Code 等）">
-          <pre style="background:#111;color:#eee;padding:18px;border-radius:12px;overflow:auto;line-height:1.7;font-size:13px">{{mcpConfig}}</pre>
-          <n-button type="primary" @click="copyConfig">复制配置</n-button>
-          <p style="color:#909399;font-size:13px">把 YOUR_API_KEY 换成你的密钥。使用 memory_context 加载项目上下文，memory_handoff 写入交接。指定 project 可共享，省略则默认私有。</p>
-        </n-card>
-        </template>
-      </div>
-      </n-layout-content>
-    </n-layout>
-  </n-layout>
-
-  <n-modal v-model:show="showConn" preset="card" title="连接设置" style="width:min(460px,92vw)">
-    <n-form label-placement="top">
-      <n-form-item label="API 密钥"><n-input v-model:value="connForm.key" type="password" show-password-on="click" placeholder="粘贴 API 密钥"/></n-form-item>
-      <n-checkbox v-model:checked="connForm.remember">仅在当前标签页记住管理员密钥</n-checkbox>
-    </n-form>
-    <template #footer><n-space justify="end"><n-button @click="showConn=false">取消</n-button><n-button type="primary" @click="doConnect">连接</n-button></n-space></template>
-  </n-modal>
-
-  <n-modal v-model:show="showEditor" preset="card" :title="editor.id?'编辑记忆 #'+editor.id:'新建记忆'" style="width:min(640px,92vw)">
-    <n-form label-placement="top">
-      <n-form-item v-if="!editor.id" label="来源 Agent"><n-input v-model:value="editor.agent"/></n-form-item>
-      <n-form-item label="记忆内容"><n-input v-model:value="editor.content" type="textarea" :rows="8" maxlength="20000" show-count/></n-form-item>
-      <n-form-item label="所属项目"><n-input v-model:value="editor.project" placeholder="如 demo / docs，留空为通用记忆"/></n-form-item>
-      <n-form-item label="标签"><n-input v-model:value="editor.tags" placeholder="多个标签可用逗号分隔"/></n-form-item>
-      <n-form-item label="重要度"><n-slider v-model:value="editor.importance" :step="5" style="flex:1"/><span style="margin-left:12px">{{editor.importance}}%</span></n-form-item>
-      <n-space align="center"><n-select v-model:value="editor.layer" style="width:130px" :options="scopeOptions"/><n-input v-if="editor.layer==='session'" v-model:value="editor.session_id" placeholder="会话标识"/><n-switch v-model:value="editor.pinned" style="margin-left:16px"/><span>置顶（不随时间衰减）</span>
-      <template v-if="editor.layer!=='session'"><span style="margin-left:16px">过期天数（0 不改）</span><n-input-number v-model:value="editor.expiresDays" :min="0" :max="3650" style="width:110px"/></template></n-space>
-    </n-form>
-    <template #footer><n-space justify="end"><n-button @click="showEditor=false">取消</n-button><n-button type="primary" @click="saveEditor">保存</n-button></n-space></template>
-  </n-modal>
-
-  <n-modal v-model:show="showHistory" preset="card" :title="historyOf?'历史版本 #'+historyOf.id:'历史版本'" style="width:min(640px,92vw)">
-    <n-empty v-if="!historyList.length" description="这条记忆还没有历史版本"/>
-    <div v-for="(v,i) in historyList" :key="i" class="mem">
-      <div class="meta">{{dateFmt.format(v.archived_at*1000)}}</div>
-      <p class="mem-body">{{v.content}}</p>
-      <n-button size="small" @click="restore(v)">恢复此版本</n-button>
+      :root {
+        color-scheme: light;
+        --bg: #f7f8fc;
+        --panel: #fff;
+        --ink: #202538;
+        --muted: #646d82;
+        --faint: #737c91;
+        --line: #e4e7f0;
+        --hover: #f3f4fa;
+        --soft: #efedff;
+        --purple: #6042d9;
+        --brand: #694de8;
+        --mint: #087968;
+        --wash: #e4f7f1;
+        --amber: #ac5819;
+        --peach: #fff1e3;
+        --red: #c2394b;
+        --shadow: 0 2px 4px #27305204;
+        --aside: 226px;
+      }
+      :root.dark {
+        color-scheme: dark;
+        --bg: #14151e;
+        --panel: #1c1e2a;
+        --ink: #ededf8;
+        --muted: #b3b7cd;
+        --faint: #9ea6bd;
+        --line: #303345;
+        --hover: #252837;
+        --soft: #302950;
+        --purple: #b8a5ff;
+        --brand: #7150df;
+        --mint: #74e3c1;
+        --wash: #173b36;
+        --peach: #493325;
+        --amber: #ffbd82;
+        --red: #ff8f9a;
+      }
+      body {
+        margin: 0;
+        color: var(--ink);
+        background: var(--bg);
+        font:
+          14px/1.6 "Segoe UI",
+          "PingFang SC",
+          "Microsoft YaHei",
+          sans-serif;
+        overflow-wrap: anywhere;
+      }
+      input,
+      select,
+      textarea,
+      button {
+        font: inherit;
+        color: inherit;
+      }
+      button,
+      select,
+      input[type="checkbox"],
+      input[type="range"] {
+        cursor: pointer;
+        accent-color: var(--brand);
+      }
+      button {
+        background: none;
+        border: 0;
+        padding: 0;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+        transition:
+          background 0.14s,
+          color 0.14s;
+        line-height: 1.4;
+      }
+      button:disabled {
+        opacity: 0.46;
+        cursor: default;
+      }
+      button:not(:disabled):hover {
+        color: var(--purple);
+        background: var(--hover);
+      }
+      :focus-visible {
+        outline: 3px solid #a79bff;
+        outline-offset: 2px;
+      }
+      input,
+      select,
+      textarea,
+      .btn,
+      .search {
+        border: 1px solid var(--line);
+        background: var(--panel);
+        border-radius: 9px;
+        padding: 9px 12px;
+        min-width: 0;
+      }
+      input,
+      textarea,
+      select {
+        width: 100%;
+      }
+      input[type="checkbox"] {
+        width: 15px;
+        height: 15px;
+        flex: none;
+        margin: 0;
+      }
+      textarea {
+        resize: vertical;
+      }
+      input:focus,
+      select:focus,
+      textarea:focus,
+      .search:focus-within {
+        outline: none;
+        border-color: var(--purple);
+        box-shadow: 0 0 0 3px var(--soft);
+      }
+      .btn {
+        height: 39px;
+        font-weight: 500;
+        white-space: nowrap;
+        box-shadow: var(--shadow);
+      }
+      .primary,
+      .primary:not(:disabled):hover {
+        color: white;
+        background: var(--brand);
+        border-color: transparent;
+        box-shadow: 0 2px 5px #5331b324;
+        padding-inline: 15px;
+      }
+      .primary:hover {
+        filter: brightness(0.94);
+      }
+      .icon {
+        width: 34px;
+        height: 34px;
+        border-radius: 8px;
+        color: var(--muted);
+        flex: none;
+      }
+      .danger,
+      .danger:not(:disabled):hover {
+        color: var(--red);
+      }
+      .link {
+        color: var(--purple);
+        font-size: 13px;
+        padding: 4px 6px;
+        border-radius: 6px;
+      }
+      svg {
+        flex: none;
+        vertical-align: middle;
+      }
+      .row,
+      .between,
+      .wrap {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+      .between {
+        justify-content: space-between;
+      }
+      .wrap {
+        flex-wrap: wrap;
+      }
+      .grow {
+        flex: 1;
+        min-width: 0;
+      }
+      .stack {
+        display: grid;
+        gap: 16px;
+        min-width: 0;
+      }
+      .clip {
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h1 {
+        font-size: 26px;
+        line-height: 1.4;
+        letter-spacing: -0.7px;
+        font-weight: 650;
+      }
+      h2 {
+        font-size: 17px;
+        font-weight: 650;
+      }
+      h3 {
+        font-size: 14px;
+        font-weight: 600;
+      }
+      small,
+      .small {
+        font-size: 12px;
+        color: var(--muted);
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .card,
+      dialog {
+        border-radius: 14px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        box-shadow: var(--shadow);
+        min-width: 0;
+      }
+      .pad {
+        padding: 20px;
+      }
+      .brand {
+        font-size: 18px;
+        letter-spacing: -0.55px;
+        line-height: 1.2;
+        font-weight: 700;
+        gap: 10px;
+        white-space: nowrap;
+      }
+      .brand em {
+        font-weight: 450;
+        font-style: normal;
+      }
+      .brand small {
+        font-size: 10px;
+        border-radius: 5px;
+        background: var(--soft);
+        color: var(--purple);
+        padding: 3px 5px;
+        letter-spacing: 0;
+      }
+      aside {
+        position: fixed;
+        inset: 0 auto 0 0;
+        width: var(--aside);
+        background: var(--panel);
+        display: flex;
+        flex-direction: column;
+        border-right: 1px solid var(--line);
+        z-index: 6;
+      }
+      aside .brand {
+        padding: 0 18px;
+        height: 72px;
+        flex: none;
+      }
+      nav {
+        padding: 0 13px 18px;
+        overflow-y: auto;
+        flex: 1;
+        scrollbar-width: thin;
+      }
+      .section {
+        margin: 24px 12px 9px;
+        color: var(--faint);
+        letter-spacing: 1px;
+        font-size: 12px;
+      }
+      .section:first-child {
+        margin-top: 13px;
+      }
+      nav button {
+        justify-content: flex-start;
+        gap: 12px;
+        border-radius: 9px;
+        height: 41px;
+        padding: 0 13px;
+        width: 100%;
+        margin-bottom: 2px;
+        color: var(--muted);
+        font-weight: 500;
+        text-align: left;
+      }
+      nav button.active,
+      nav button.active:hover {
+        background: var(--soft);
+        color: var(--purple);
+        font-weight: 650;
+      }
+      .num {
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        margin-left: auto;
+      }
+      .dot {
+        width: 9px;
+        height: 9px;
+        display: inline-block;
+        border-radius: 3px;
+        margin: 0 5px;
+        flex: none;
+      }
+      .profile {
+        padding: 16px;
+        border-top: 1px solid var(--line);
+      }
+      .avatar {
+        width: 27px;
+        height: 27px;
+        display: inline-grid;
+        place-items: center;
+        flex: none;
+        font-size: 12px;
+        font-weight: 650;
+        border-radius: 9px;
+        color: var(--purple);
+        background: var(--soft);
+      }
+      main {
+        margin-left: var(--aside);
+      }
+      header {
+        background: var(--panel);
+        padding: 0 30px;
+        height: 62px;
+        border-bottom: 1px solid var(--line);
+      }
+      .status {
+        font-size: 12px;
+        color: var(--mint);
+        white-space: nowrap;
+      }
+      .status:before {
+        content: "";
+        width: 7px;
+        height: 7px;
+        border-radius: 100%;
+        background: #19b88a;
+        display: inline-block;
+        margin: 0 8px 1px 0;
+        box-shadow: 0 0 0 4px var(--wash);
+      }
+      .split {
+        height: 18px;
+        width: 1px;
+        background: var(--line);
+        margin: 0 4px;
+      }
+      #body {
+        padding: 26px 30px;
+        max-width: 1720px;
+        margin: auto;
+      }
+      .title {
+        margin-bottom: 22px;
+        min-height: 40px;
+      }
+      .count {
+        border-radius: 8px;
+        padding: 2px 9px;
+        background: var(--soft);
+        color: var(--purple);
+        font-weight: 650;
+        font-size: 14px;
+      }
+      .toolbar {
+        gap: 10px;
+        margin-bottom: 18px;
+      }
+      .toolbar select {
+        width: auto;
+        max-width: 175px;
+        font-size: 13px;
+        height: 41px;
+        padding: 0 24px 0 12px;
+      }
+      .search {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0 10px 0 14px;
+        height: 42px;
+        flex: 1;
+        color: var(--muted);
+      }
+      .search input {
+        background: none;
+        border: 0;
+        padding: 0;
+        outline: 0;
+        box-shadow: none;
+        color: var(--ink);
+      }
+      kbd {
+        border: 1px solid var(--line);
+        font:
+          12px "Segoe UI",
+          sans-serif;
+        border-radius: 5px;
+        padding: 2px 6px;
+        white-space: nowrap;
+        color: var(--muted);
+        background: var(--bg);
+      }
+      .columns {
+        display: grid;
+        grid-template-columns: minmax(0, 1.55fr) minmax(342px, 1fr);
+        align-items: start;
+        gap: 18px;
+      }
+      .listhead,
+      .detailhead {
+        height: 54px;
+        border-bottom: 1px solid var(--line);
+        padding: 0 18px;
+      }
+      .listhead {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      .list {
+        overflow: hidden;
+      }
+      .record {
+        display: flex;
+        align-items: flex-start;
+        gap: 13px;
+        padding: 18px 18px 18px 19px;
+        border-bottom: 1px solid var(--line);
+        position: relative;
+      }
+      .record > input {
+        margin-top: 5px;
+      }
+      .record.active {
+        background: color-mix(in srgb, var(--soft) 59%, var(--panel));
+        box-shadow: inset 3px 0 var(--brand);
+      }
+      .record:hover:not(.active) {
+        background: var(--bg);
+      }
+      .record .open {
+        width: 100%;
+        display: block;
+        text-align: left;
+      }
+      .record .open:not(:disabled):hover {
+        background: transparent;
+        color: inherit;
+      }
+      .record .summary {
+        line-height: 1.75;
+        display: -webkit-box;
+        -webkit-box-orient: vertical;
+        -webkit-line-clamp: 2;
+        overflow: hidden;
+        margin: 9px 0 11px;
+        font-size: 14px;
+        white-space: pre-line;
+      }
+      .by {
+        font-weight: 600;
+        font-size: 13px;
+      }
+      .by .row {
+        gap: 8px;
+      }
+      .by time {
+        font-size: 12px;
+        color: var(--faint);
+        font-weight: 400;
+        white-space: nowrap;
+      }
+      .pill,
+      .tag {
+        border-radius: 6px;
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        font-size: 12px;
+        line-height: 1.55;
+        padding: 3px 8px;
+        max-width: 100%;
+        color: var(--muted);
+        background: var(--hover);
+      }
+      .tags {
+        gap: 6px;
+      }
+      .pill.project {
+        color: var(--purple);
+        background: var(--soft);
+      }
+      .pill.public {
+        color: var(--mint);
+        background: var(--wash);
+      }
+      .session {
+        color: var(--amber);
+        background: var(--peach);
+      }
+      .tag {
+        padding: 3px 7px;
+      }
+      .pin {
+        color: var(--purple);
+      }
+      .foot {
+        padding: 12px 18px;
+      }
+      .detail {
+        position: sticky;
+        top: 16px;
+        max-height: calc(100dvh - 32px);
+        overflow: auto;
+        scrollbar-width: thin;
+      }
+      .tabs {
+        display: flex;
+        gap: 22px;
+        border-bottom: 1px solid var(--line);
+        padding: 0 20px;
+      }
+      .tabs button {
+        color: var(--muted);
+        padding: 13px 0;
+        border-bottom: 2px solid transparent;
+        font-size: 13px;
+      }
+      .tabs button.active {
+        color: var(--purple);
+        font-weight: 600;
+        border-color: var(--purple);
+      }
+      .tabs button:hover {
+        background: none;
+      }
+      .full {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        line-height: 1.9;
+        margin: 12px 0 16px;
+      }
+      .detail .full {
+        max-height: 36vh;
+        overflow-y: auto;
+        scrollbar-width: thin;
+      }
+      .legend {
+        color: var(--muted);
+        display: flex;
+        gap: 8px;
+        align-items: center;
+        font-size: 13px;
+      }
+      .details {
+        display: grid;
+        grid-template-columns: 100px minmax(0, 1fr);
+        gap: 15px 8px;
+        align-items: center;
+        font-size: 13px;
+      }
+      hr {
+        border: none;
+        height: 1px;
+        background: var(--line);
+        margin: 20px 0;
+      }
+      .meter {
+        width: 84px;
+        background: var(--line);
+        border-radius: 6px;
+        height: 6px;
+        overflow: hidden;
+      }
+      .meter i {
+        display: block;
+        border-radius: 6px;
+        height: 100%;
+        background: var(--brand);
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
+        gap: 16px;
+      }
+      .tile {
+        display: grid;
+        text-align: left;
+        gap: 14px;
+        justify-content: normal;
+        padding: 20px;
+      }
+      .tile strong,
+      .metric b {
+        font-size: 24px;
+        font-weight: 600;
+      }
+      .metric {
+        display: grid;
+        gap: 8px;
+      }
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+        gap: 14px;
+      }
+      .item {
+        border-top: 1px solid var(--line);
+        padding: 14px 0;
+      }
+      .item:last-child {
+        padding-bottom: 0;
+      }
+      .item:first-child {
+        border: 0;
+        padding-top: 0;
+      }
+      .empty {
+        padding: 60px 22px;
+        color: var(--muted);
+        text-align: center;
+        display: grid;
+        justify-items: center;
+        gap: 12px;
+      }
+      .bars {
+        height: 160px;
+        display: flex;
+        align-items: flex-end;
+        gap: 8px;
+        margin-top: 24px;
+        overflow: auto;
+      }
+      .bars > div {
+        flex: 1;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: flex-end;
+        height: 100%;
+        gap: 3px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+      .bars i {
+        background: var(--brand);
+        opacity: 0.8;
+        width: min(80%, 36px);
+        border-radius: 6px 6px 1px 1px;
+      }
+      pre {
+        padding: 16px;
+        background: var(--bg);
+        border-radius: 10px;
+        white-space: pre-wrap;
+        word-break: break-all;
+      }
+      #graph {
+        display: block;
+        width: 100%;
+        height: 55vh;
+        touch-action: none;
+        background: radial-gradient(var(--line) 0.8px, transparent 0.8px) 0 0/18px 18px;
+        cursor: grab;
+      }
+      #graph circle {
+        cursor: pointer;
+        stroke: var(--panel);
+        stroke-width: 2px;
+      }
+      #graph text {
+        font-size: 12px;
+        fill: var(--ink);
+        pointer-events: none;
+      }
+      dialog {
+        width: min(570px, 94vw);
+        max-height: 90dvh;
+        color: var(--ink);
+        padding: 24px;
+        box-shadow: 0 20px 80px #14133230;
+      }
+      dialog::backdrop,
+      #shade {
+        background: #15172b55;
+        backdrop-filter: blur(3px);
+      }
+      dialog form {
+        margin-top: 18px;
+      }
+      label {
+        display: grid;
+        gap: 6px;
+        font-size: 13px;
+        font-weight: 500;
+      }
+      .two {
+        display: grid;
+        gap: 14px;
+        grid-template-columns: 1fr 1fr;
+      }
+      #toast {
+        position: fixed;
+        bottom: 30px;
+        left: 50%;
+        transform: translateX(-50%);
+        padding: 12px 20px;
+        background: #282b40;
+        color: white;
+        box-shadow: 0 5px 30px #14162d24;
+        border-radius: 10px;
+        z-index: 12;
+        max-width: 90vw;
+      }
+      #shade {
+        display: none;
+        position: fixed;
+        inset: 0;
+        z-index: 5;
+      }
+      .mobile,
+      .back {
+        display: none;
+      }
+      #login {
+        display: grid;
+        min-height: 100dvh;
+        place-items: center;
+        padding: 26px;
+        background: radial-gradient(ellipse at top left, var(--soft), transparent 64%), var(--bg);
+      }
+      .loginbox {
+        width: min(930px, 100%);
+        overflow: hidden;
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        box-shadow: 0 25px 100px #27204e12;
+        border-radius: 24px;
+      }
+      .art {
+        background: radial-gradient(ellipse at 44% 46%, #5f51ca 0%, #30267d 48%, #171542 95%);
+        color: white;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 38px;
+        overflow: hidden;
+        position: relative;
+        isolation: isolate;
+      }
+      .art:before {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: -1;
+        background: radial-gradient(#ffffff2b 0.9px, transparent 1px) 0 0/19px 19px;
+        mask-image: linear-gradient(transparent, #000, transparent);
+      }
+      .art p {
+        font-size: 13px;
+        color: #dfddff;
+        margin-top: 9px;
+        line-height: 1.9;
+      }
+      .art > svg {
+        width: 120%;
+        margin: 0 -10%;
+      }
+      .signin {
+        padding: 58px 48px;
+        display: flex;
+        justify-content: center;
+        flex-direction: column;
+        gap: 22px;
+      }
+      .signin .btn,
+      .signin input[type="password"],
+      .signin input[type="text"] {
+        height: 46px;
+      }
+      .signin .brand {
+        display: none;
+      }
+      #authError,
+      #warning {
+        color: var(--red);
+        font-size: 13px;
+      }
+      .signin h1 {
+        margin-bottom: 9px;
+      }
+      @media (min-width: 1560px) {
+        :root {
+          --aside: 250px;
+        }
+        #body {
+          padding: 30px 44px;
+        }
+        .record {
+          padding: 20px 24px;
+        }
+        .record .summary,
+        .full {
+          font-size: 15px;
+        }
+      }
+      @media (max-width: 1200px) {
+        :root {
+          --aside: 204px;
+        }
+        #body {
+          padding: 20px;
+        }
+        .columns {
+          grid-template-columns: minmax(0, 1fr) 332px;
+          gap: 14px;
+        }
+        .toolbar select {
+          max-width: 142px;
+        }
+        .brand {
+          font-size: 16px;
+        }
+        .record {
+          padding: 16px 14px;
+        }
+        .toolbar {
+          flex-wrap: wrap;
+        }
+        .search {
+          min-width: 220px;
+        }
+      }
+      @media (max-width: 1060px) {
+        main {
+          margin: 0;
+        }
+        aside {
+          display: none;
+          width: 242px;
+        }
+        body.showNav aside {
+          display: flex;
+        }
+        body.showNav #shade,
+        .mobile {
+          display: flex;
+        }
+        header {
+          padding: 0 20px;
+        }
+      }
+      @media (max-width: 850px) {
+        .columns {
+          display: block;
+        }
+        .detail {
+          display: none;
+        }
+        .detail.show {
+          display: block;
+          position: fixed;
+          z-index: 4;
+          inset: 0;
+          border-radius: 0;
+          max-height: none;
+          overflow-y: auto;
+        }
+        .detail.show .full {
+          max-height: none;
+        }
+        .back {
+          display: flex;
+        }
+        .detailhead {
+          position: sticky;
+          top: 0;
+          background: var(--panel);
+          z-index: 2;
+        }
+        body.reading {
+          overflow: hidden;
+        }
+        .metrics {
+          grid-template-columns: 1fr 1fr;
+        }
+        .loginbox {
+          max-width: 490px;
+          grid-template-columns: 1fr;
+        }
+        .art {
+          display: none;
+        }
+        .signin .brand {
+          display: flex;
+          margin-bottom: 16px;
+        }
+        .signin {
+          padding: 36px;
+        }
+      }
+      @media (max-width: 640px) {
+        #body {
+          padding: 18px 14px;
+        }
+        header {
+          padding: 0 12px;
+          height: 55px;
+        }
+        h1 {
+          font-size: 22px;
+        }
+        .title {
+          margin-bottom: 14px;
+        }
+        .optional,
+        kbd {
+          display: none;
+        }
+        .row,
+        .between {
+          gap: 7px;
+        }
+        .toolbar {
+          gap: 7px;
+          margin-bottom: 12px;
+        }
+        .search {
+          flex: 1 1 100%;
+          height: 44px;
+        }
+        .toolbar select {
+          flex: 1;
+          min-width: 0;
+          padding: 0 5px;
+          height: 42px;
+          max-width: 100%;
+        }
+        .record {
+          padding: 15px 12px;
+          gap: 10px;
+        }
+        .btn {
+          height: 42px;
+          padding-inline: 11px;
+        }
+        .pad,
+        dialog {
+          padding: 16px;
+        }
+        .icon {
+          width: 38px;
+          height: 38px;
+        }
+        .pill,
+        .tag {
+          font-size: 11px;
+        }
+        .tags {
+          gap: 4px;
+        }
+        .listhead {
+          padding: 0 12px;
+        }
+        .signin {
+          padding: 26px;
+        }
+        .two {
+          grid-template-columns: 1fr;
+        }
+        .status {
+          font-size: 11px;
+        }
+        #login {
+          padding: 14px;
+        }
+        .metric b {
+          font-size: 20px;
+        }
+        .brand {
+          font-size: 18px;
+        }
+        input,
+        textarea {
+          font-size: 16px;
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          transition: none !important;
+        }
+      }
+      .compact {
+        display: none;
+      }
+      @media (max-width: 640px) {
+        .compact {
+          display: flex;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="login"></div>
+    <div id="shell" hidden>
+      <div id="shade" data-act="nav"></div>
+      <aside></aside>
+      <main>
+        <header class="between"></header>
+        <div id="body"></div>
+      </main>
     </div>
-  </n-modal>
+    <dialog id="modal" aria-labelledby="modalTitle"></dialog>
+    <div role="status" id="toast" hidden></div>
+    <input type="file" id="file" accept=".json,application/json" hidden />
+    <script>
+      "use strict";
+      const $ = (s) => document.querySelector(s),
+        $$ = (s) => Array.from(document.querySelectorAll(s));
+      const esc = (v) =>
+        String(v ?? "").replace(
+          /[&<>"']/g,
+          (x) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[x],
+        );
+      const icons = {
+        list: "M9 5h12M9 12h12M9 19h12M3 5h1M3 12h1M3 19h1",
+        mem: "M12 3 2 8l10 5 10-5zM2 12l10 5 10-5M2 16l10 5 10-5",
+        globe: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M3 12h18M12 3c-5 5-5 13 0 18 5-5 5-13 0-18Z",
+        folder: "M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2ZM3 10h18",
+        users:
+          "M15 21v-2a5 5 0 0 0-5-5H7a5 5 0 0 0-5 5v2M12.5 7a4 4 0 1 1-8 0 4 4 0 1 1 8 0M16 4a4 4 0 0 1 0 7M18 15q4 1 4 6",
+        network:
+          "M14 5a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M7 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M22 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 1 1 5 0M10 7l-5 8m8-8 5 8M7 18h10",
+        chart: "M3 3v18h18M8 16v-5M13 16V5M18 16V9",
+        check: "M5 4h14v17H5zM9 3h6v3H9zM8 13l3 3 5-6",
+        trash: "M3 6h18M6 6l1 15h10l1-15M9 6V3h6v3M10 10v7m4-7v7",
+        plug: "M8 3v5m8-5v5M5 8h14v2a7 7 0 0 1-14 0zM12 17v5",
+        search: "M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5",
+        plus: "M12 5v14M5 12h14",
+        minus: "M5 12h14",
+        x: "M5 5l14 14M19 5 5 19",
+        arrow: "M4 12h16m-6-6 6 6-6 6",
+        left: "M15 5l-7 7 7 7",
+        right: "M9 5l7 7-7 7",
+        down: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
+        up: "M12 15V3m-5 5 5-5 5 5M4 15v5h16v-5",
+        moon: "M20 15A9 9 0 1 1 9 3a9 9 0 0 0 11 12Z",
+        sun: "M17 12a5 5 0 1 1-10 0 5 5 0 1 1 10 0M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2",
+        refresh: "M20 10a8 8 0 0 0-14-4L3 9m0-6v6h6M4 14a8 8 0 0 0 14 4l3-3m0 6v-6h-6",
+        pin: "M14 3l7 7-3 1-4 4-1 5-9-9 5-1 4-4zM8 16l-5 5",
+        edit: "M4 16 16 4q2-2 4 0t0 4L8 20l-5 1zM14 6l4 4",
+        copy: "M9 9h12v12H9zM15 6V3H3v12h3",
+        lock: "M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3",
+        time: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2",
+        bars: "M5 18v-3m5 3v-7m5 7V7m5 11V3",
+        menu: "M3 6h18M3 12h18M3 18h18",
+        out: "M10 3H4v18h6M9 12h12m-5-5 5 5-5 5",
+        data: "M3 6a9 3 0 1 0 18 0 9 3 0 1 0-18 0v12a9 3 0 1 0 18 0V6M3 12a9 3 0 1 0 18 0",
+        eye: "M2 12q10-16 20 0-10 16-20 0ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+        file: "M5 3h10l4 4v14H5zM9 12h6m-6 4h5M14 3v5h5",
+      };
+      const ico = (n, s = 17) =>
+        n
+          ? `<svg width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="${icons[n]}"/></svg>`
+          : "";
+      const logo = `<div class="brand row"><svg width="32" height="34" viewBox="0 0 32 34" aria-hidden="true"><path d="M1 24l15-8 15 8-15 8Z" fill="#a49afa"/><path d="M1 17l15-8 15 8-15 8Z" fill="#8066fc"/><path d="M1 10l15-8 15 8-15 8Z" fill="#5840e1"/><path d="M10 10l6-3 6 3-6 3Z" fill="white"/></svg><span>Hahah <em>Memory</em></span><small>V5</small></div>`;
+      const btn = (a, label, icon = "", cls = "btn", value = "") =>
+        `<button type="button" data-act="${a}" data-v="${esc(value)}" class="${cls}" title="${esc(label)}" aria-label="${esc(label)}">${ico(icon)}${cls.split(" ").includes("icon") ? "" : esc(label)}</button>`;
+      const hues = ["#7964ef", "#24ae99", "#e9a03c", "#5593e7", "#da7397", "#9671d1", "#e88459", "#73a53d"];
+      const layers = { project: "项目共享", agent: "作者私有", public: "公共规则", session: "会话记忆" },
+        symbols = { project: "folder", agent: "lock", public: "globe", session: "time" };
+      const views = {
+        mem: ["全部记忆", "mem"],
+        public: ["公共规则", "globe"],
+        projects: ["项目空间", "folder"],
+        agents: ["来源 Agent", "users"],
+        graph: ["记忆图谱", "network"],
+        analytics: ["数据分析", "chart"],
+        report: ["整理报告", "check"],
+        trash: ["回收站", "trash"],
+        guide: ["接入指南", "plug"],
+      };
+      const stamp = (t) =>
+        t
+          ? new Date(t * 1000).toLocaleString("zh-CN", {
+              year: "numeric",
+              month: "2-digit",
+              day: "2-digit",
+              hour: "2-digit",
+              minute: "2-digit",
+              hour12: false,
+            })
+          : "—";
+      function ago(t) {
+        let n = (Date.now() / 1000 - t) / 60;
+        return n < 1
+          ? "刚刚"
+          : n < 60
+            ? Math.floor(n) + " 分钟前"
+            : n < 1440
+              ? Math.floor(n / 60) + " 小时前"
+              : n < 10080
+                ? Math.floor(n / 1440) + " 天前"
+                : stamp(t).split(" ")[0];
+      }
+      const size = (n) => (n >= 1048576 ? (n / 1048576).toFixed(2) + " MB" : Math.ceil(n / 1024) + " KB");
+      const options = (a, v) =>
+        a
+          .map(([k, t]) => `<option value="${esc(k)}" ${k === v ? "selected" : ""}>${esc(t)}</option>`)
+          .join("");
+      const blank = (t, i = "mem") => `<div class="empty">${ico(i, 32)}${esc(t)}</div>`;
+      const modal = $("#modal");
+      let key = "",
+        stats = {},
+        projects = [],
+        agents = [],
+        view = "mem",
+        filter = {},
+        page = 0,
+        rows = [],
+        active,
+        checked = new Set(),
+        tab = 0,
+        epoch = 0,
+        detailEpoch = 0,
+        notifyTimer,
+        threshold = 0.55,
+        session = 0;
+      const narrow = () => matchMedia("(max-width:850px)").matches;
+      function theme(on) {
+        document.documentElement.classList.toggle("dark", on);
+        localStorage.memDarkV5 = on ? "1" : "0";
+      }
+      theme(localStorage.memDarkV5 === "1");
+      function notify(text) {
+        if (modal.open) {
+          $("#warning").textContent = text;
+          return;
+        }
+        clearTimeout(notifyTimer);
+        $("#toast").textContent = text;
+        $("#toast").hidden = false;
+        notifyTimer = setTimeout(() => ($("#toast").hidden = true), 3600);
+      }
+      async function api(path, data, token = key, blob = false) {
+        const start = session;
+        const res = await fetch("/memory/" + path, {
+          method: data ? "POST" : "GET",
+          headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
+          body: data ? JSON.stringify(data) : undefined,
+          cache: "no-store",
+          redirect: "error",
+        });
+        if (start !== session) throw Error("连接已切换");
+        if (res.status === 401) throw Error("密钥无效，请检查管理员密钥");
+        if (res.ok && blob) return res.blob();
+        const obj = await res.json().catch(() => ({ ok: false, error: "无法读取服务响应，请检查网络" }));
+        if (!res.ok || obj.ok === false) throw Error(obj.error || "请求失败");
+        return obj;
+      }
 
-  <n-modal v-model:show="showRelated" preset="card" :title="relatedOf?'与 #'+relatedOf.id+' 相关的记忆':'相关记忆'" style="width:min(680px,92vw)">
-    <n-empty v-if="!relatedList.length" description="没有找到相关记忆"/>
-    <div v-for="m in relatedList" :key="m.id" class="mem">
-      <div class="meta"><span>#{{m.id}}</span><span style="color:#111;font-weight:600">{{m.agent}}</span><n-tag size="small">距离 {{m.distance}}</n-tag></div>
-      <p class="mem-body">{{m.content}}</p>
-    </div>
-  </n-modal>
-  `
-};
+      function login() {
+        const art = `<svg viewBox="0 0 460 326" aria-hidden="true">
+ <defs><linearGradient id="layer" x2="1" y2="1"><stop stop-color="#b9b9ff"/><stop offset=".58" stop-color="#7051f2"/><stop offset="1" stop-color="#4322c0"/></linearGradient><linearGradient id="top" x2=".8" y2="1"><stop stop-color="white"/><stop offset="1" stop-color="#9f99ff"/></linearGradient><radialGradient id="lit"><stop stop-color="#c8e6ff" stop-opacity=".9"/><stop offset="1" stop-color="#9583ff" stop-opacity="0"/></radialGradient></defs>
+ <g fill="none" stroke="#b5c1ff" stroke-width=".9">
+ ${[-24, 24, 0].map((a) => `<ellipse cx="230" cy="165" rx="212" ry="87" transform="rotate(${a} 230 165)" opacity=".44"/>`).join("")}</g>
+ <ellipse cx="230" cy="163" rx="179" ry="159" fill="url(#lit)"/>
+ ${[2, 1, 0]
+   .map(
+     (i) => `<g transform="translate(230 ${116 + i * 46})" stroke-linejoin="round">
+ <path d="M-100 0 Q-103 5-94 10L-10 55Q0 61 10 55L94 10Q103 6 100 0V10Q103 16 94 21L10 66Q0 71-10 66L-94 21Q-103 16-100 10Z" fill="#5943c7" stroke="#cbc9ff"/>
+ <path d="M-94-7L-10-52Q0-58 10-52L94-7Q107 1 94 9L10 54Q0 60-10 54L-94 9Q-107 1-94-7Z" fill="url(#${i ? "layer" : "top"})" fill-opacity="${i ? 0.8 : 1}" stroke="#ebe8ff" stroke-width="1.4"/></g>`,
+   )
+   .join("")}
+ <path d="M193 117l37-20 37 20-37 20Z" fill="#7055e5"/><path d="M215 117l15-8 15 8-15 8Z" fill="white"/>
+ ${[
+   [49, 121],
+   [379, 57],
+   [401, 216],
+   [90, 264],
+   [143, 51],
+   [312, 281],
+ ]
+   .map(
+     ([x, y], i) =>
+       `<g transform="translate(${x} ${y})"><circle r="${i % 2 ? 14 : 10}" fill="#a699ff" fill-opacity=".25" stroke="#c6c3ff" stroke-opacity=".6"/><circle r="${i % 2 ? 5 : 4}" fill="${i % 3 ? "#f6f3ff" : "#6ffff2"}"/></g>`,
+   )
+   .join("")}</svg>`;
+        $("#login").innerHTML =
+          `<div class="card loginbox"><div class="art">${logo}${art}<div><h1>共享记忆工作台</h1><p>按项目整理对话中的知识，让不同 Agent 接续工作。</p></div></div>
+ <form class="signin" id="auth">${logo}<div><h1>连接记忆库</h1><p class="muted">使用管理员密钥进入工作台</p></div>
+ <label>管理员密钥<div class="row"><input id="secret" type="password" placeholder="输入管理员密钥" required autocomplete="off" class="grow">${btn("eye", "显示密钥", "eye", "icon")}</div></label>
+ <label class="row"><input type="checkbox" id="remember">仅在当前标签页保持连接</label>
+ <button class="btn primary" type="submit">连接工作台 ${ico("arrow")}</button><div id="authError" role="alert"></div><div class="small row">${ico("lock", 15)}请勿使用 Agent 专用密钥</div></form></div>`;
+        $("#auth").onsubmit = (e) => {
+          e.preventDefault();
+          connect($("#secret").value.trim(), $("#remember").checked);
+        };
+      }
+      async function connect(token, remember) {
+        const submit = $("#auth button[type=submit]");
+        submit.disabled = true;
+        $("#authError").textContent = "正在验证身份…";
+        try {
+          const s = await api("stats", null, token);
+          if (s.identity !== "admin") throw Error("需要管理员身份，当前密钥仅供 Agent 使用");
+          key = token;
+          stats = s;
+          if (remember) sessionStorage.setItem("memkeyV5", token);
+          else sessionStorage.removeItem("memkeyV5");
+          $("#login").hidden = true;
+          $("#login").innerHTML = "";
+          $("#shell").hidden = false;
+          await refresh(true);
+        } catch (e) {
+          $("#authError").textContent = e.message;
+          submit.disabled = false;
+          sessionStorage.removeItem("memkeyV5");
+        }
+      }
+      function nav() {
+        let navBtn = (k) =>
+          `<button data-act="view" data-v="${k}" class="${k === view && !(k === "mem" && filter.project) ? "active" : ""}">${ico(views[k][1], 18)}${views[k][0]}<span class="num">${k === "mem" ? stats.total : k === "public" ? stats.public_count : ""}</span></button>`;
+        $("aside").innerHTML =
+          `${logo}<nav><div class="section">记忆库</div>${["mem", "public", "projects", "agents"].map(navBtn).join("")}
+ <div class="section">洞察</div>${["graph", "analytics", "report"].map(navBtn).join("")}
+ ${projects.length ? '<div class="section">最近项目</div>' : ""}
+ ${projects
+   .slice(0, 5)
+   .map(
+     (p, i) =>
+       `<button class="${filter.project === p.project ? "active" : ""}" data-act="project" data-v="${esc(p.project)}"><i class="dot" style="background:${hues[i]}"></i><span class="clip">${esc(p.project)}</span><span class="num">${p.count}</span></button>`,
+   )
+   .join("")}
+ <div class="section">管理</div>${navBtn("trash")}${navBtn("guide")}</nav>
+ <div class="profile row"><span class="avatar" style="width:35px;height:35px;border-radius:50%">A</span><div class="grow"><h3>管理员</h3><small>Admin</small></div>${btn("logout", "断开连接", "out", "icon")}</div>`;
+        const dark = document.documentElement.classList.contains("dark");
+        $("header").innerHTML =
+          `<div class="row">${btn("nav", "导航菜单", "menu", "icon mobile")}<span class="muted optional">工作台</span><span class="optional">${ico("right", 14)}</span>${views[view][0]}</div><div class="row"><span class="status" title="${esc(stats.model)}">${stats.vector_ready ? "向量就绪" : "加载中"} · ${stats.vectors} / ${stats.total}</span><i class="split"></i>${btn("refresh", "刷新", "refresh", "icon")}${btn("theme", dark ? "浅色模式" : "深色模式", dark ? "sun" : "moon", "icon")}</div>`;
+      }
+      function heading(actions = "", count = "") {
+        return `<div class="between title"><div class="row"><h1>${views[view][0]}</h1>${count !== "" ? `<span class="count">${count}</span>` : ""}</div><div class="row">${actions}</div></div>`;
+      }
+      function avatar(agent) {
+        const a = agent.toLowerCase();
+        return a === "codex"
+          ? `<span class="avatar" style="background:#242939;color:#fff">${ico("plug", 16)}</span>`
+          : a === "muse"
+            ? `<span class="avatar" style="background:var(--peach);color:var(--amber)">${ico("sun")}</span>`
+            : `<span class="avatar">${esc(agent[0]?.toUpperCase() || "A")}</span>`;
+      }
+      function label(r) {
+        return `<span class="pill ${esc(r.layer)}">${ico(symbols[r.layer], 13)}${layers[r.layer] || "—"}</span>`;
+      }
+      function tags(r, full = false) {
+        return `<div class="wrap tags">${!full && r.project ? `<button class="tag" data-act="project" data-v="${esc(r.project)}">${ico("folder", 13)}<span class="clip">${esc(r.project)}</span></button>` : ""}${r.tags
+          .slice(0, full ? 64 : 2)
+          .map(
+            (t) =>
+              `<button class="tag" data-act="tag" data-v="${esc(t)}"><span class="clip"># ${esc(t)}</span></button>`,
+          )
+          .join("")}${!full && r.tags.length > 2 ? `<small>+${r.tags.length - 2}</small>` : ""}</div>`;
+      }
+      function browse(change = {}) {
+        view = "mem";
+        filter = change;
+        page = 0;
+        active = null;
+        back();
+        refresh();
+      }
+      function back() {
+        document.body.classList.remove("reading", "showNav");
+        $(".detail")?.classList.remove("show");
+      }
+      async function refresh(all = false) {
+        const n = ++epoch;
+        detailEpoch++;
+        checked.clear();
+        tab = 0;
+        const el = $("#body");
+        nav();
+        el.innerHTML = heading() + blank("正在加载…", "refresh");
+        try {
+          if (all) {
+            const [s, p] = await Promise.all([api("stats"), api("projects")]);
+            if (n !== epoch) return;
+            stats = s;
+            projects = p.projects;
+            agents = s.agents;
+            nav();
+          }
+          if (view === "mem" || view === "public") {
+            const search = !!filter.q;
+            const args = new URLSearchParams({ limit: search ? 100 : 13, offset: page * 12 });
+            for (let [k, v] of Object.entries(filter)) if (v) args.set(k, v);
+            if (view === "public") args.set("layer", "public");
+            const data = await api((search ? "search?" : "list?") + args);
+            if (n !== epoch) return;
+            const next = !search && data.memories.length > 12;
+            if (page && !data.memories.length) {
+              page--;
+              return refresh();
+            }
+            rows = data.memories.slice(0, search ? 100 : 12);
+            active = rows.find((r) => r.id === active?.id) || rows[0];
+            const project = filter.project,
+              agent = filter.agent;
+            el.innerHTML =
+              heading(
+                btn("transfer", "导入导出", "down", "btn optional") +
+                  btn("transfer", "导入导出", "down", "icon compact") +
+                  btn("new", "新建记忆", "plus", "btn primary"),
+                Object.values(filter).some(Boolean) ? "" : view === "mem" ? stats.total : stats.public_count,
+              ) +
+              `<form id="filters" class="row toolbar"><div class="search">${ico("search", 18)}<input id="q" type="search" aria-label="搜索记忆" placeholder="搜索记忆内容或标签，回车检索" value="${esc(filter.q)}"><kbd>Ctrl K</kbd></div>
+ ${view === "mem" ? `<select id="project" aria-label="筛选项目">${options([["", "全部项目"], ...projects.map((p) => [p.project, p.project])], project)}</select>` : ""}
+ <select id="agent" aria-label="筛选 Agent">${options([["", "全部 Agent"], ...agents.map((p) => [p.agent, p.agent])], agent)}</select>
+ ${view === "mem" ? `<select id="layer" aria-label="筛选范围">${options([["", "全部范围"], ...Object.entries(layers)], filter.layer)}</select>` : ""}
+ ${btn("search", "搜索", "search", "icon")}${Object.values(filter).some(Boolean) ? btn("clear", "清空筛选", "x", "icon") : ""}</form>
+ ${filter.tag ? `<div style="margin-bottom:14px">${btn("untag", "# " + filter.tag, "x", "tag")}</div>` : ""}
+ <div class="columns"><div class="card list"><div class="between listhead"><label class="row"><input type="checkbox" id="all" aria-label="选择本页" ${!rows.length ? "disabled" : ""}>${search ? "相关结果 · " + rows.length + (rows.length === 100 ? "（最多 100 条）" : "") : "最近更新"}</label><div id="selection"></div></div>
+ ${rows.map((r, i) => `<article data-row="${i}" class="record ${active?.id === r.id ? "active" : ""}"><input type="checkbox" aria-label="选中记忆 ${r.id}" data-check="${r.id}"><div class="grow"><button type="button" class="open" data-act="select" data-v="${i}"><span class="between by"><span class="row">${avatar(r.agent)}<span class="clip">${esc(r.agent)}</span>${label(r)}${r.pinned ? '<span class="pin">' + ico("pin", 14) + "</span>" : ""}</span><time title="${stamp(r.updated_at)}">${ago(r.updated_at)}</time></span><span class="summary">${esc(r.content)}</span></button>${tags(r)}</div></article>`).join("") || blank("没有符合条件的记忆", "search")}
+ ${!search && (page || next) ? `<div class="between foot">${btn("prev", "上一页", "left", "link").replace("<button", page ? "<button" : "<button disabled")}<small>第 ${page + 1} 页</small>${btn("next", "下一页", "right", "link").replace("<button", next ? "<button" : "<button disabled")}</div>` : ""}</div><section class="card detail"></section></div>`;
+            $("#filters").onsubmit = (e) => {
+              e.preventDefault();
+              applyFilters();
+            };
+            $$("#filters select").forEach((x) => (x.onchange = applyFilters));
+            $("#q").onsearch = (e) => {
+              if (e.target.isConnected && !e.target.value && filter.q) applyFilters();
+            };
+            $("#all").onchange = (e) => {
+              $$("[data-check]").forEach((x) => (x.checked = e.target.checked));
+              batch();
+            };
+            $$("[data-check]").forEach((x) => (x.onchange = batch));
+            batch();
+            detail();
+            return;
+          }
+          let data = {};
+          if (["trash", "graph", "analytics", "report"].includes(view))
+            data = await api(
+              view === "report"
+                ? "consolidation-report"
+                : view === "graph"
+                  ? "graph?limit=100&threshold=" + threshold
+                  : view,
+            );
+          if (n !== epoch) return;
+          other(data);
+        } catch (e) {
+          if (n === epoch)
+            el.innerHTML = heading(btn("refresh", "重试", "refresh")) + blank(e.message, "plug");
+        }
+      }
+      function applyFilters() {
+        filter = {
+          q: $("#q").value.trim(),
+          agent: $("#agent").value,
+          project: $("#project")?.value,
+          layer: $("#layer")?.value,
+          tag: filter.tag,
+        };
+        page = 0;
+        active = null;
+        refresh();
+      }
+      function batch() {
+        checked = new Set($$("[data-check]:checked").map((x) => Number(x.dataset.check)));
+        $("#all").checked = rows.length > 0 && checked.size === rows.length;
+        $("#all").indeterminate = checked.size > 0 && checked.size < rows.length;
+        $("#selection").innerHTML = checked.size
+          ? btn("batch", "删除已选 " + checked.size + " 条", "trash", "link danger")
+          : `<small>${filter.q ? "按相关度排序" : "本页 " + rows.length + " 条"}</small>`;
+      }
+      let versions = [],
+        neighbors = [];
+      function prop(icon, name, value) {
+        return `<span class="legend">${ico(icon, 15)}${name}</span><div>${value}</div>`;
+      }
+      async function detail() {
+        const r = active,
+          box = $(".detail"),
+          n = ++detailEpoch;
+        if (!r) {
+          box.innerHTML = blank("选择记忆查看详情", "file");
+          return;
+        }
+        const imp = Math.round(r.importance * 100);
+        box.scrollTop = 0;
+        box.innerHTML = `<div class="between detailhead"><div class="row">${btn("back", "返回列表", "left", "icon back")}<h3>记忆详情</h3><small>#${r.id}</small></div><div class="row">${btn("copy", "复制正文", "copy", "icon") + btn("pin", r.pinned ? "取消置顶" : "置顶", "pin", "icon" + (r.pinned ? " pin" : "")) + btn("edit", "编辑", "edit", "icon") + btn("delete", "删除", "trash", "icon danger")}</div></div>
+ <div class="tabs">${["详情", "相关记忆", "历史版本"].map((t, i) => btn("tab", t, "", tab === i ? "active" : "", i)).join("")}</div>
+ <div id="inspect" class="pad">${
+   tab
+     ? blank("正在加载…", "refresh")
+     : `<div class="between"><div class="row">${avatar(r.agent)}<strong class="clip">${esc(r.agent)}</strong></div>${label(r)}</div><div class="full" tabindex="0">${esc(r.content)}</div>${tags(r, true)}
+ <hr><div class="details">
+ ${prop("folder", "所属项目", r.project ? btn("project", r.project, "", "link", r.project) : "未指定")}
+ ${prop("bars", "重要度", `<div class="row"><div class="meter"><i style="width:${imp}%"></i></div>${imp}%</div>`)}
+ ${prop("eye", "被引用", r.access_count + " 次")}
+ ${r.score != null ? prop("search", "相关度", r.score) : ""}
+ ${prop("time", "创建时间", stamp(r.created_at))}${prop("refresh", "最后更新", stamp(r.updated_at))}
+ ${r.expires_at ? prop("time", "到期时间", stamp(r.expires_at)) : ""}
+ ${r.session_id ? prop("lock", "会话标识", esc(r.session_id)) : ""}
+ </div><hr><div class="between">${btn("public", r.layer === "public" ? "移出公共层" : "设为公共规则", "globe", "link")}${btn("edit", "编辑记忆", "edit")}</div>`
+ }</div>`;
+        if (!tab) return;
+        try {
+          const d = await api((tab === 1 ? "neighbors" : "history") + "?id=" + r.id);
+          if (n !== detailEpoch) return;
+          versions = d.versions || [];
+          neighbors = d.neighbors || [];
+          $("#inspect").innerHTML =
+            (tab === 1 ? neighbors : versions)
+              .map(
+                (x, i) =>
+                  `<div class="item"><div class="between"><strong>${esc(x.agent)}</strong><small>${tab === 1 ? "距离 " + x.distance : stamp(x.archived_at)}</small></div><p class="full">${esc(x.content)}</p>${tags(x, true)}${tab === 1 ? btn("related", "查看详情", "arrow", "link", i) : btn("revision", "恢复此版本", "refresh", "link", i)}</div>`,
+              )
+              .join("") ||
+            blank(tab === 1 ? "暂无相近记忆" : "还没有历史版本", tab === 1 ? "network" : "time");
+        } catch (e) {
+          if (n === detailEpoch) $("#inspect").innerHTML = blank(e.message);
+        }
+      }
+      function showDetail(r) {
+        active = r;
+        tab = 0;
+        $$(".record").forEach((el) => el.classList.toggle("active", rows[+el.dataset.row]?.id === r.id));
+        detail();
+        $(".detail").classList.add("show");
+        document.body.classList.add("reading");
+        if (narrow()) $(".back").focus();
+      }
 
-const App = {
-  template: `<n-config-provider :theme="darkTheme" :theme-overrides="{common:{borderRadius:'8px',borderRadiusSmall:'6px',primaryColor:'#111',primaryColorHover:'#333',primaryColorPressed:'#000',primaryColorSuppl:'#333',infoColor:'#111',successColor:'#111',warningColor:'#666',errorColor:'#111'}}"><n-message-provider><n-dialog-provider><root/></n-dialog-provider></n-message-provider></n-config-provider>`,
-  components:{Root},
-  setup(){ const darkTheme=Vue.ref(localStorage.getItem("memdark")==="1"?naive.darkTheme:null); const orig=window.__setDark; window.__setDark=v=>{ if(orig) orig(v); darkTheme.value=v?naive.darkTheme:null; }; return {darkTheme}; }
-};
-const app = createApp(App);
-app.use(naive);
-app.mount("#app");
-</script>
-</body>
+      let current, config, graphData, graphFocus;
+      function other(d) {
+        current = d;
+        const el = $("#body");
+        if (view === "projects" || view === "agents") {
+          const isP = view === "projects",
+            items = isP ? projects : agents;
+          el.innerHTML =
+            heading(isP ? btn("new", "新建项目记忆", "plus", "btn primary") : "", items.length) +
+            `<div class="grid">${
+              items
+                .map(
+                  (
+                    p,
+                    i,
+                  ) => `<button class="card tile" data-act="${isP ? "project" : "agent"}" data-v="${esc(p.project || p.agent)}">
+ <span class="row">${isP ? `<span style="color:${hues[i % 8]}">${ico("folder", 24)}</span>` : avatar(p.agent)}<b>${esc(p.project || p.agent)}</b></span><span><strong>${p.count}</strong> 条记忆</span>
+ <span class="between"><span class="muted">${isP ? p.agents + " 个 Agent · " + p.access + " 次引用" : "筛选来源"}</span>${ico("arrow")}</span>${isP ? `<small>更新于 ${stamp(p.last_at)}</small>` : ""}</button>`,
+                )
+                .join("") || blank("暂无数据")
+            }</div>`;
+        } else if (view === "trash") {
+          el.innerHTML =
+            heading("", d.memories.length) +
+            `<div class="stack">${d.memories.map((r, i) => `<article class="card pad"><div class="between"><div class="wrap">${avatar(r.agent)}<b>${esc(r.agent)}</b>${label(r)}<small>删除于 ${stamp(r.updated_at)}</small></div>${btn("restore", "恢复", "refresh", "btn", i)}</div><p class="full">${esc(r.content)}</p></article>`).join("") || blank("回收站为空", "trash")}</div>`;
+        } else if (view === "report") {
+          el.innerHTML =
+            heading(btn("refresh", "重新检查", "refresh")) +
+            `<div class="stack">${metrics([
+              ["有效记忆", d.active],
+              ["已被替代", d.superseded],
+              ["已过期", d.expired],
+              ["90 天未引用", d.stale_never_accessed_90d],
+            ])}
+ <div class="card pad"><h2>相似记忆</h2><p class="muted">向量距离越小，内容越相似。请先对照两条内容，再决定是否替代。</p><hr>
+ ${d.near_duplicate_pairs.map((p, i) => `<div class="item between"><div><b>#${p.ids[0]}　↔　#${p.ids[1]}</b><p class="small">向量距离 ${p.distance}</p></div>${btn("compare", "对照内容", "file", "btn", i)}</div>`).join("") || blank("没有疑似重复的记忆", "check")}</div></div>`;
+        } else if (view === "analytics") {
+          const max = Math.max(...d.growth.map((x) => x.count), 1);
+          el.innerHTML =
+            heading(btn("transfer", "导入导出", "down")) +
+            `<div class="stack">${metrics([
+              ["总引用次数", d.counts.total_access],
+              ["已置顶", d.counts.pinned],
+              ["从未被引用", d.counts.never_accessed],
+              ["数据库大小", size(d.db_size)],
+            ])}
+ <div class="grid"><div class="card pad"><h2>近 30 天新增记忆</h2><div class="bars">${d.growth.map((x) => `<div title="${esc(x.date)}"><b>${x.count}</b><i style="height:${(x.count / max) * 65}%"></i>${esc(x.date.slice(5))}</div>`).join("") || "暂无数据"}</div></div><div class="card pad"><h2>热门标签</h2><div class="wrap" style="margin-top:18px">${d.tags.map((x) => `<button class="tag" data-act="tag" data-v="${esc(x.tag)}">${esc(x.tag)} · ${x.count}</button>`).join("") || "暂无标签"}</div></div></div>
+ <div class="card pad"><h2>数据库备份</h2><p class="muted">每天自动备份，保留最近 14 份。这里展示最近 5 份。</p><hr>${d.backups.map((x, i) => `<div class="between item"><div><b>${esc(x.name)}</b><p class="small">${size(x.size)} · ${stamp(x.mtime)}</p></div>${btn("backup", "下载", "down", "btn", i)}</div>`).join("") || "暂无备份"}</div>
+ <div class="card pad"><h2>引用最多的记忆</h2><hr>${d.top_accessed.map((x) => `<div class="item"><b>${esc(x.agent)} · ${x.access_count} 次</b><p class="full">${esc(x.content)}</p></div>`).join("")}</div></div>`;
+        } else if (view === "guide") {
+          config = JSON.stringify(
+            {
+              mcpServers: {
+                "shared-memory": {
+                  url: location.origin + "/memory/mcp",
+                  headers: { Authorization: "Bearer YOUR_API_KEY" },
+                },
+              },
+            },
+            null,
+            2,
+          );
+          el.innerHTML =
+            heading() +
+            `<div class="stack"><div class="card pad"><div class="between"><h2>MCP 客户端配置</h2>${btn("config", "复制配置", "copy")}</div><pre>${esc(config)}</pre><p>用 Agent 自己的密钥替换 YOUR_API_KEY。只在管理后台使用管理员密钥。</p></div><div class="card pad"><h2>使用项目共享记忆</h2><hr><p>用 memory_context 加载公共规则和项目进度。使用 memory_search 搜索，带上 project 查询已获授权的项目。使用 memory_handoff 记录任务交接。</p><hr><h3>REST API</h3><pre>${esc(location.origin)}/memory/</pre><p class="muted">模型 · ${esc(stats.model)}　版本 · ${esc(stats.version)}</p></div></div>`;
+        } else if (view === "graph") {
+          graphData = d;
+          graphFocus = null;
+          drawGraph();
+        }
+      }
+      const metrics = (pairs) =>
+        `<div class="metrics">${pairs.map(([k, v]) => `<div class="metric pad card"><span class="muted">${k}</span><b>${v}</b></div>`).join("")}</div>`;
+      function drawGraph() {
+        const { nodes, edges } = graphData,
+          authors = [...new Set(nodes.map((n) => n.agent))];
+        $("#body").innerHTML =
+          heading() +
+          `<div class="card pad"><div class="between wrap"><label class="row">相似度阈值 <input style="width:130px;padding:0" id="threshold" type="range" min=".1" max=".99" step=".01" value="${threshold}"><span id="value">${threshold.toFixed(2)}</span></label><div class="row">${btn("zoom", "缩小", "minus", "icon", 0.8) + btn("zoom", "放大", "plus", "icon", 1.25) + btn("resetGraph", "重置", "refresh", "icon")}</div></div><p class="small">拖动平移，滚轮缩放。选择节点查看关联，节点越大表示引用越多。</p>
+ <svg id="graph" viewBox="0 0 900 540" role="group" aria-label="记忆图谱"><g></g></svg><div class="wrap">${authors.map((a, i) => `<span class="small"><i class="dot" style="border-radius:50%;background:${hues[i % 8]}"></i>${esc(a)}</span>`).join("")}</div><div id="nodeInfo"></div></div>`;
+        $("#threshold").oninput = (e) => ($("#value").textContent = Number(e.target.value).toFixed(2));
+        $("#threshold").onchange = (e) => {
+          threshold = +e.target.value;
+          refresh();
+        };
+        const svg = $("#graph"),
+          g = $("#graph g"),
+          byId = new Map();
+        nodes.forEach((node, i) => {
+          let ang = i * 2.4,
+            r = Math.sqrt((i + 0.4) / nodes.length);
+          node.x = 450 + 375 * r * Math.cos(ang);
+          node.y = 270 + 225 * r * Math.sin(ang);
+          byId.set(node.id, node);
+        });
+        for (let step = 0; step < 85; step++) {
+          const force = (a, b, s) => {
+            const x = b.x - a.x,
+              y = b.y - a.y,
+              l = Math.max(1, Math.hypot(x, y)),
+              k = s ? (l - 96) * 0.026 : -Math.min(4, 740 / l / l);
+            a.x += (x / l) * k;
+            a.y += (y / l) * k;
+            b.x -= (x / l) * k;
+            b.y -= (y / l) * k;
+          };
+          nodes.forEach((a, i) => {
+            for (let j = i + 1; j < nodes.length; j++) force(a, nodes[j], false);
+          });
+          edges.forEach((e) => force(byId.get(e.source), byId.get(e.target), true));
+          nodes.forEach((n) => {
+            n.x = Math.min(870, Math.max(28, n.x));
+            n.y = Math.min(510, Math.max(26, n.y));
+          });
+        }
+        function paint() {
+          const adj = new Set([graphFocus]);
+          g.innerHTML =
+            edges
+              .map((e) => {
+                const a = byId.get(e.source),
+                  b = byId.get(e.target),
+                  lit = [a.id, b.id].includes(graphFocus);
+                if (lit) {
+                  adj.add(a.id);
+                  adj.add(b.id);
+                }
+                return `<line x1="${a.x}" x2="${b.x}" y1="${a.y}" y2="${b.y}" stroke="${lit ? "var(--purple)" : "var(--faint)"}" stroke-opacity="${lit ? 0.85 : graphFocus ? 0.09 : 0.25}" stroke-width="${lit ? 2 : 1}"/>`;
+              })
+              .join("") +
+            nodes
+              .map(
+                (n) =>
+                  `<g transform="translate(${n.x},${n.y})" opacity="${!graphFocus || adj.has(n.id) ? 1 : 0.25}"><circle tabindex="0" role="button" aria-label="记忆 ${n.id}" data-node="${n.id}" r="${8 + Math.min(10, Math.sqrt(n.access_count))}" fill="${hues[authors.indexOf(n.agent) % 8]}"><title>${esc(n.label)}</title></circle>${(graphFocus ? adj.has(n.id) : nodes.length < 32 || n.pinned) ? `<text y="-20" text-anchor="middle">#${n.id}</text>` : ""}</g>`,
+              )
+              .join("");
+        }
+        paint();
+        let x = 0,
+          y = 0,
+          z = 1,
+          drag;
+        const transform = () =>
+          g.setAttribute("transform", `translate(${450 + x} ${270 + y}) scale(${z}) translate(-450 -270)`);
+        svg.zoom = (f) => {
+          z = Math.min(5, Math.max(0.5, z * f));
+          transform();
+        };
+        svg.onwheel = (e) => {
+          e.preventDefault();
+          svg.zoom(e.deltaY < 0 ? 1.15 : 0.87);
+        };
+        const point = (e) => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+        svg.onpointerdown = (e) => {
+          let p = point(e);
+          drag = [p.x - x, p.y - y, e.target.dataset.node, e.clientX, e.clientY];
+          svg.setPointerCapture(e.pointerId);
+        };
+        svg.onpointermove = (e) => {
+          if (!drag) return;
+          if (drag[2]) {
+            const pt = new DOMPoint(e.clientX, e.clientY).matrixTransform(g.getScreenCTM().inverse());
+            const node = byId.get(+drag[2]);
+            node.x = pt.x;
+            node.y = pt.y;
+            paint();
+          } else {
+            const p = point(e);
+            x = p.x - drag[0];
+            y = p.y - drag[1];
+            transform();
+          }
+        };
+        svg.onpointercancel = () => (drag = null);
+        svg.onpointerup = (e) => {
+          if (drag && drag[2] && Math.hypot(e.clientX - drag[3], e.clientY - drag[4]) < 6) focus(+drag[2]);
+          drag = null;
+        };
+        svg.onkeydown = (e) => {
+          if (["Enter", " "].includes(e.key) && e.target.dataset.node) {
+            e.preventDefault();
+            focus(+e.target.dataset.node);
+          }
+        };
+        function focus(id) {
+          graphFocus = id;
+          paint();
+          const n = byId.get(id);
+          $("#nodeInfo").innerHTML =
+            `<hr><div class="between"><b>#${id} · ${esc(n.agent)}</b>${btn("nodeRelated", "查看相关记忆", "network", "link", id)}</div><p class="full">${esc(n.content)}${n.content.length >= 300 ? "…" : ""}</p>`;
+        }
+      }
+      function popup(title, html) {
+        modal.innerHTML = `<div class="between"><h2 id="modalTitle">${esc(title)}</h2>${btn("close", "关闭", "x", "icon")}</div>${html}<div id="warning" role="alert"></div>`;
+        if (!modal.open) modal.showModal();
+      }
+      function editor(r) {
+        const layer =
+          r?.layer ||
+          (view === "public"
+            ? "public"
+            : filter.layer || (filter.project || view === "projects" ? "project" : "agent"));
+        popup(
+          r ? "编辑记忆 #" + r.id : "新建记忆",
+          `<form id="editor" class="stack"><div class="two"><label>来源 Agent<input name="agent" required maxlength="64" value="${esc(r?.agent || filter.agent || "admin")}" ${r ? "disabled" : ""}></label>
+ <label>共享范围<select name="layer">${options(Object.entries(layers), layer)}</select></label></div>
+ <label>所属项目<input list="known" name="project" maxlength="64" value="${esc(r?.project ?? filter.project ?? "")}" placeholder="选择或输入项目名"></label><datalist id="known">${options(
+   projects.map((p) => [p.project, p.project]),
+   "",
+ )}</datalist>
+ <label id="sid">会话标识 · 最多保留 24 小时<input name="session_id" maxlength="100" value="${esc(r?.session_id)}"></label>
+ <label>记忆正文<textarea rows="6" maxlength="20000" name="content" required placeholder="输入需要保留的内容">${esc(r?.content)}</textarea></label>
+ <label>标签<input name="tags" placeholder="多个标签以逗号分隔" value="${esc(r?.tags.join("，"))}"></label>
+ <div class="two"><label>重要度 <output id="percent"></output><input name="importance" type="range" min="0" max="100" step="1" style="padding:0" value="${Math.round((r?.importance ?? 0.5) * 100)}"></label>
+ <label id="expiry">保留天数<input name="days" type="number" min="0" max="3650" placeholder="${r ? "留空不改，0 取消过期" : "留空长期保留"}"></label></div>
+ <label class="row"><input type="checkbox" name="pinned" ${r?.pinned ? "checked" : ""}>置顶记忆</label>
+ <div class="between">${btn("close", "取消")}<button class="btn primary">保存记忆</button></div></form>`,
+        );
+        const form = $("#editor"),
+          f = form.elements;
+        function adjust() {
+          const session = f.layer.value === "session",
+            pub = f.layer.value === "public";
+          $("#sid").hidden = !session;
+          f.session_id.required = session;
+          $("#expiry").hidden = session;
+          f.project.required = f.layer.value === "project";
+          f.pinned.disabled = pub;
+          if (pub) f.pinned.checked = true;
+          $("#percent").textContent = f.importance.value + "%";
+        }
+        adjust();
+        f.layer.onchange = adjust;
+        f.importance.oninput = adjust;
+        form.onsubmit = async (e) => {
+          e.preventDefault();
+          let save = form.querySelector(".primary");
+          save.disabled = true;
+          try {
+            const data = {
+              content: f.content.value.trim(),
+              project: f.project.value.trim(),
+              session_id: f.session_id.value.trim(),
+              layer: f.layer.value,
+              importance: f.importance.value / 100,
+              pinned: f.pinned.checked,
+              tags: f.tags.value
+                .split(/[,，]/)
+                .map((t) => t.trim())
+                .filter(Boolean),
+            };
+            if (f.days.value && data.layer !== "session") data.expires_days = +f.days.value;
+            const result = await api(
+              r ? "update" : "write",
+              r
+                ? { ...data, id: r.id, expected_revision: r.revision }
+                : { ...data, agent: f.agent.value.trim() },
+            );
+            modal.close();
+            active = result.memory;
+            notify(result.duplicate ? "同一范围已有相同内容，未重复写入" : "记忆已保存");
+            if (!r) {
+              page = 0;
+              if (view === "projects") return go("projects");
+            }
+            back();
+            await refresh(true);
+          } catch (e) {
+            notify(e.message);
+          } finally {
+            save.disabled = false;
+          }
+        };
+      }
+      function confirmAction(title, message, fn, label = "确认") {
+        popup(
+          title,
+          `<div class="full">${esc(message)}</div><div class="between">${btn("close", "取消")}<button class="btn primary" id="ok">${esc(label)}</button></div>`,
+        );
+        $("#ok").onclick = async (e) => {
+          const b = e.currentTarget;
+          b.disabled = true;
+          try {
+            await fn();
+            modal.close();
+            back();
+            notify("操作已完成");
+            await refresh(true);
+          } catch (e) {
+            notify(e.message);
+          } finally {
+            b.disabled = false;
+          }
+        };
+      }
+      function saveFile(name, blob) {
+        const a = document.createElement("a");
+        a.download = name;
+        a.href = URL.createObjectURL(blob);
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      }
+      $("#file").onchange = async (e) => {
+        let file = e.target.files[0];
+        e.target.value = "";
+        if (!file) return;
+        try {
+          if (file.size > 33554432) throw Error("请选择 32 MiB 以内的 JSON 文件");
+          let data = JSON.parse(await file.text()),
+            payload = Array.isArray(data) ? { memories: data } : data;
+          const p = await api("import", { ...payload, dry_run: true });
+          confirmAction(
+            "导入预检",
+            `新增 ${p.added} 条，跳过 ${p.skipped} 条。确认导入此文件？`,
+            () => api("import", { ...payload, dry_run: false }),
+            "确认导入",
+          );
+        } catch (e) {
+          notify(e.message);
+        }
+      };
+      function go(v) {
+        view = v;
+        filter = {};
+        active = null;
+        page = 0;
+        back();
+        window.scrollTo(0, 0);
+        return refresh();
+      }
+      async function act(a, v) {
+        const r = active;
+        switch (a) {
+          case "eye": {
+            let t = $("#secret");
+            t.type = t.type === "password" ? "text" : "password";
+            break;
+          }
+          case "nav":
+            document.body.classList.toggle("showNav");
+            break;
+          case "theme":
+            theme(!document.documentElement.classList.contains("dark"));
+            nav();
+            break;
+          case "logout":
+            sessionStorage.removeItem("memkeyV5");
+            key = "";
+            session++;
+            location.reload();
+            break;
+          case "view":
+            return go(v);
+          case "close":
+            modal.close();
+            break;
+          case "refresh":
+            return refresh(true);
+          case "project":
+            return browse({ project: v });
+          case "agent":
+            return browse({ agent: v });
+          case "tag":
+            return browse({ tag: v });
+          case "untag":
+            filter.tag = "";
+            return applyFilters();
+          case "search":
+            return applyFilters();
+          case "clear":
+            return go(view);
+          case "prev":
+          case "next":
+            page += a === "prev" ? -1 : 1;
+            active = null;
+            window.scrollTo(0, 0);
+            return refresh();
+          case "select":
+            return showDetail(rows[+v]);
+          case "related":
+            return showDetail(neighbors[+v]);
+          case "back":
+            return back();
+          case "tab":
+            tab = +v;
+            return detail();
+          case "new":
+            return editor();
+          case "edit":
+            return editor(r);
+          case "copy":
+          case "config":
+            await navigator.clipboard.writeText(a === "copy" ? r.content : config);
+            notify("已复制");
+            break;
+          case "pin":
+            await api("pin", { id: r.id, pinned: !r.pinned, expected_revision: r.revision });
+            notify(r.pinned ? "已取消置顶" : "已置顶");
+            back();
+            return refresh(true);
+          case "delete":
+          case "batch": {
+            const selected = a === "delete" ? [r] : rows.filter((x) => checked.has(x.id));
+            confirmAction(
+              "移入回收站",
+              `确认删除 ${selected.length} 条记忆？之后可以从回收站恢复。`,
+              async () => {
+                let count = 0;
+                for (const x of selected)
+                  try {
+                    await api("delete", { id: x.id, expected_revision: x.revision });
+                    count++;
+                  } catch (e) {
+                    throw Error(`已删除 ${count} 条。${e.message}，请关闭并刷新。`);
+                  }
+              },
+              "移入回收站",
+            );
+            break;
+          }
+          case "restore":
+            return confirmAction("恢复记忆", `确认恢复记忆 #${current.memories[v].id}？`, () =>
+              api("restore", { id: current.memories[v].id }),
+            );
+          case "public": {
+            const pub = r.layer === "public";
+            confirmAction(
+              pub ? "移出公共层" : "设为公共规则",
+              pub ? "将按项目归属转为项目共享或作者私有。" : "所有已授权的 Agent 均可读取此条记忆。",
+              () =>
+                api("update", {
+                  id: r.id,
+                  layer: pub ? (r.project ? "project" : "agent") : "public",
+                  expected_revision: r.revision,
+                }),
+            );
+            break;
+          }
+          case "revision": {
+            const h = versions[v];
+            confirmAction("恢复历史版本", "将恢复正文、标签、重要度、置顶和共享范围。保留天数不变。", () =>
+              api("update", {
+                id: r.id,
+                content: h.content,
+                tags: h.tags,
+                importance: h.importance,
+                pinned: h.pinned,
+                layer: h.layer,
+                session_id: h.session_id,
+                project: h.project,
+                expected_revision: r.revision,
+              }),
+            );
+            break;
+          }
+          case "transfer":
+            popup(
+              "导入与导出",
+              `<div class="stack" style="margin:18px 0">${btn("import", "导入 JSON", "up")}${btn("json", "导出完整 JSON", "down")}${btn("md", "导出 Markdown", "file")}<p class="muted">完整 JSON 包含历史版本和回收站。Markdown 导出未删除的正文。请妥善保管导出文件。</p></div>`,
+            );
+            break;
+          case "import":
+            $("#file").click();
+            break;
+          case "json":
+          case "md": {
+            const data = await api("export");
+            const text =
+              a === "json"
+                ? JSON.stringify(data, null, 2)
+                : data.memories
+                    .filter((x) => !x.deleted)
+                    .map((x) => `## #${x.id} · ${x.agent}　${x.tags.join(", ")}\n\n${x.content}\n`)
+                    .join("\n");
+            saveFile(
+              "memory-" + new Date().toISOString().slice(0, 10) + "." + a,
+              new Blob([text], { type: a === "json" ? "application/json" : "text/markdown" }),
+            );
+            modal.close();
+            break;
+          }
+          case "backup": {
+            const name = current.backups[v].name;
+            saveFile(name, await api("backup?name=" + encodeURIComponent(name), null, key, true));
+            break;
+          }
+          case "zoom":
+            $("#graph").zoom(+v);
+            break;
+          case "resetGraph":
+            drawGraph();
+            break;
+          case "nodeRelated": {
+            const result = await api("neighbors?id=" + Number(v));
+            popup(
+              "相关记忆 · #" + v,
+              result.neighbors
+                .map(
+                  (x) =>
+                    `<div class="item"><b>#${x.id} · ${esc(x.agent)}</b><p class="full">${esc(x.content)}</p></div>`,
+                )
+                .join("") || blank("暂无相关记忆"),
+            );
+            break;
+          }
+          case "compare": {
+            const ids = current.near_duplicate_pairs[v].ids;
+            let found = [];
+            for (let offset = 0; found.length < 2; offset += 100) {
+              let res = await api("list?limit=100&offset=" + offset);
+              found.push(...res.memories.filter((x) => ids.includes(x.id)));
+              if (res.memories.length < 100) break;
+            }
+            found.sort((a, b) => a.id - b.id);
+            if (found.length !== 2) throw Error("记忆已变更，请刷新");
+            const [old, next] = found;
+            confirmAction(
+              "对照相似记忆",
+              found.map((x) => `#${x.id} · ${x.agent} · ${stamp(x.updated_at)}\n${x.content}`).join("\n\n") +
+                `\n\n替代后 #${old.id} 将退出搜索，保留历史。`,
+              () => api("supersede", { old_id: old.id, new_id: next.id, expected_revision: old.revision }),
+              `用 #${next.id} 替代 #${old.id}`,
+            );
+            break;
+          }
+        }
+      }
+      document.addEventListener("click", (e) => {
+        const b = e.target.closest("[data-act]");
+        if (b && !b.disabled) act(b.dataset.act, b.dataset.v).catch((err) => notify(err.message));
+      });
+      document.addEventListener("keydown", (e) => {
+        if (modal.open || !key) return;
+        if (e.key === "Escape") back();
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+          e.preventDefault();
+          back();
+          Promise.resolve($("#q") ? null : go("mem")).then(() => $("#q")?.focus());
+        }
+      });
+      login();
+      const saved = sessionStorage.getItem("memkeyV5");
+      if (saved) connect(saved, true);
+    </script>
+  </body>
 </html>
