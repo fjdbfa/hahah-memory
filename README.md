@@ -52,6 +52,33 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 - **按内容检索**　SQLite 保存原文与历史版本。FTS5 匹配关键词，sqlite-vec 召回语义相关片段，长文按重叠区间分块。
 - **自动整理**　本地规则与向量模型负责分类、归并和归档。管理员可以查看批次、撤回最近一轮整理和恢复历史版本。
 
+### 自动判断重要度和共享范围
+
+新建记忆时，服务端根据正文和标签分别判断两个字段。管理页可手选共享范围，也可取消“自动判断重要度”后调节滑块。通过 MCP 或 REST 写入时，省略希望自动判断的字段，显式传入的 `layer` 和 `importance` 分别优先。
+
+| 识别到的内容 | 默认重要度 |
+| --- | --- |
+| 长期保留标记、明确的强制约束 | 90% |
+| 个人偏好、项目决策、开发规范或重要标记 | 85% |
+| 上线等里程碑、会话交接 | 70% |
+| 一般记录 | 50% |
+
+未指定项目时默认作者私有。在授权项目中，普通成果默认项目共享，命中个人偏好、保密要求或疑似敏感值的内容默认作者私有。重要度和可见性相互独立。私有记录仍可由管理员查看，不进入项目摘要、项目通知或自动交接。公共规则需要管理员明确选择。
+
+刷新管理页时，详情会把当前值与建议、判断理由分开展示。建议不会修改旧记录、历史版本或原有权限。导入和编辑不触发重新赋值。自动判断可能误判或漏判。明确需要保密时请指定 `layer="agent"`，勿保存明文凭据。
+
+<details>
+<summary><strong>本地语义判断</strong> · 复用向量、保护隐私与模型降级</summary>
+
+服务使用本地 `BAAI/bge-small-zh-v1.5`。它将记录与[固定合成例句](memory_semantics.py)比较，区分个人偏好、私人事项、项目决策、日常记录和已撤销要求。每类取相似度最高的两条，按 75% 和 25% 加权。第一名既要超过相似度门槛，也要与第二名拉开差距。自动任务使用带有同一标签的对照样例。相似度不代表正确概率。
+
+- 新记忆复用检索索引的首个向量。旧记录首次查看时会在本地批量计算，进程内最多缓存 2048 个输入摘要和类别。计算需要 CPU 和内存，不调用外部大模型 API，也不产生额外的 API Token 费用。
+- 规则检查全文，语义模型受输入长度限制。长文后半段的信息可能被遗漏。个人信号只会收窄自动共享范围。未明确生效的方案不因主题相近就自动升为重要决策。
+- “已取消必须使用 MySQL 的限制”会排除已失效的约束。明确的保密标记仍然有效。相似度不确定时沿用规则，模型不可用时仍支持规则判断。
+- 可用 `.venv/bin/python evaluate_semantics.py` 在本机复测 40 条合成样本。输出按真负、假正、假负、真正排列，分别统计重要度是否达到 85% 以及是否为私有。自动任务测试模拟带标签的已入库文本，不测试原始对话的内容筛选。
+
+</details>
+
 <a name="deploy"></a>
 
 ## 部署服务
@@ -105,11 +132,13 @@ curl -fsS http://127.0.0.1:8765/memory/health
   "version": "5.2.0",
   "service": "shared-memory",
   "model": "BAAI/bge-small-zh-v1.5",
-  "vector_ready": true
+  "vector_ready": true,
+  "semantic_ready": true
 }
 ```
 
 - `ok` 为 `true` 表示服务可用。`vector_ready` 为 `false` 时仍可用关键词检索，检查模型目录、文件权限和下载是否完整。
+- `semantic_ready` 为 `true` 表示语义判断的本地原型已加载。为 `false` 时使用规则判断。
 - 在服务所在机器打开 [本机管理页](http://127.0.0.1:8765/memory/admin)，使用 `keys/admin` 的内容登录。远程机器可先在自己的电脑运行 `ssh -N -L 8765:127.0.0.1:8765 user@server`，再打开同一链接。
 - 服务只监听 `127.0.0.1`。可用 `MEMORY_PORT` 调整端口，并同步修改代理和检查命令。自动整理、备份和交接随服务启动，**同一份库只运行一个服务进程**。
 
@@ -178,7 +207,7 @@ memory.example.org {
 | `SessionEnd` | 会话结束时 | 有新成果时，汇总最近至多 6 条仍有效且版本未变的成果，生成交接 |
 
 > [!WARNING]
-> 钩子写入的成果对**同项目的授权成员**可见。只映射允许共享的工作目录。规则会跳过代码块、疑问句和常见敏感字段，但无法识别所有秘密。请勿把整个用户主目录映射为共享项目。
+> 钩子只对筛选后的成果摘要进行判断。项目共享的成果对**同项目的授权成员**可见，识别为个人内容的成果存入作者私有层。只映射允许共享的工作目录。规则会跳过代码块、疑问句和常见敏感字段，但无法识别所有秘密。请勿把整个用户主目录映射为共享项目。
 
 ### 1. 放置脚本并限定项目
 
@@ -286,8 +315,8 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 | --- | --- | --- |
 | 新会话开始后 | 自动整理 → 自动钩子 | 刷新后可看到进行中会话 |
 | 回复完整结束后 | 全部记忆 → 选择 `demo` → 搜索 `README` | 正文与本次成果一致，并带有 `auto-task` 标签 |
-| 关闭会话或空闲约 30 分钟后 | 全部记忆 → 选择 `demo` | 有效新成果生成一条带 `auto-session` 和 `handoff` 标签的交接 |
-| 另一位成员进入项目后 | 同项目的新会话或 `memory_search` | 授权作者能查到刚保存的成果 |
+| 关闭会话或空闲约 30 分钟后 | 全部记忆 → 选择 `demo` | 有效的项目共享成果生成一条带 `auto-session` 和 `handoff` 标签的交接 |
+| 另一位成员进入项目后 | 同项目的新会话或 `memory_search` | 授权作者能查到共享成果，看不到其他作者的私有内容 |
 
 **判断是否入库，请以项目中的具体记录为准。** “保留任务”和“站内变更”是汇总数字。当前回复尚未结束时，`Stop` 还没有执行。
 
@@ -317,9 +346,30 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 
 ## 运维与开发
 
+### 服务端代码结构
+
+从 [memory_service.py](memory_service.py) 启动。入口负责绑定运行目录、本地模型、请求分发和后台任务。REST 和 MCP 调用共用 `dispatch`，服务端模块不反向导入启动脚本。
+
+| 需要调整的行为 | 代码位置 |
+| --- | --- |
+| HTTP 请求、限流、MCP 工具和协议响应 | [http.py](memory_server/http.py)、[mcp.py](memory_server/mcp.py) |
+| 身份认证、项目授权、私有及会话范围 | [access.py](memory_server/access.py) |
+| 字段校验、有效期、版本摘要 | [records.py](memory_server/records.py) |
+| 可见性建议、重要度、手动设置优先级 | [assessment.py](memory_server/assessment.py) |
+| 本地模型、分块、语义匹配和缓存 | [encoder.py](memory_server/encoder.py)、[memory_semantics.py](memory_semantics.py) |
+| 关键词与向量检索、排序、历史版本 | [queries.py](memory_server/queries.py) |
+| 新增、修改、替代、软删除与恢复 | [mutations.py](memory_server/mutations.py) |
+| 迁移、索引、备份、JSON 导入导出 | [storage.py](memory_server/storage.py)、[transfer.py](memory_server/transfer.py) |
+| 统计、图谱、回收站和合并报告 | [admin.py](memory_server/admin.py) |
+| 自动整理、定时任务、会话事件与变更通知 | [memory_policy.py](memory_policy.py)、[memory_jobs.py](memory_jobs.py)、[memory_hooks.py](memory_hooks.py) |
+
+普通新增先检查项目权限并填入缺省值，再复用首个索引向量做语义复核。复核只允许将项目共享收窄为作者私有，用户显式设置的字段优先。管理页读取旧记录时，建议只附加到响应副本。维护这些行为时可先运行下方的离线测试。
+
 <a name="upgrade"></a>
 
 ### 升级与备份
+
+> **从单文件入口升级时，请连同整个 [memory_server/](memory_server/) 目录一起更新。** 使用同一版本的服务端源码，保留原有的本地配置、模型、密钥和数据。启动命令仍为 `.venv/bin/python memory_service.py`。本次代码拆分没有新增数据库迁移，独立钩子客户端仍只需要 `memory_client.py` 和 `hook_summary.py`。
 
 1. **先停写并做快照。** 备份完整源码、`keys/`、`roles.json`、`project-aliases.json`、`models/` 和可选的 `webhooks.json`。用 SQLite 备份接口保存 `memory.db` 的一致性快照，并在独立目录验证能否恢复。请勿只复制运行中的主库文件。
 2. **先在副本演练。** 用新版本的完整源码和匹配的依赖启动副本，保留原身份映射。演练时隔离外部通知，避免重复投递。已有安装请勿重新运行 `stage.py`。
@@ -329,8 +379,9 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 <summary>版本差异、历史数据与快照保留期</summary>
 
 - **只更新 V5.2 管理页**　先备份并替换 [admin.html](admin.html)，刷新浏览器即可，无需迁移数据库。
-- **V5.1 升至 V5.2**　更新 `memory_service.py`、`admin.html`，加入 `memory_hooks.py`、`hook_summary.py`，保留整理模块。事件流从升级后的变更开始，客户端需单独配置钩子。
-- **从 V5.0 升级**　还需带上 `memory_jobs.py`、`memory_policy.py`。启动后会建立自动整理相关表。
+- **启用本地语义判断**　成套更新 `memory_server/`、根目录的 `memory_*.py` 和 `hook_summary.py`，重启后检查 `semantic_ready`。旧版管理页还需要更新 `admin.html` 才能看到建议理由。
+- **V5.1 升至 V5.2**　确认服务端已包含同版本的钩子和整理模块。事件流从升级后的变更开始，客户端需单独配置钩子。
+- **从 V5.0 升级**　请检查自动整理策略。启动后会建立自动整理相关表。
 - **更早版本**　V5 使用源码目录中的数据库和分身份凭据，旧的 `api-key.txt`、`MEMORY_DB`、`MEMORY_KEY_FILE` 不再生效。启动时可迁移兼容旧表。已有项目的普通记录进入项目共享层，未归类记录归原作者。管理员仍可查看缺少作者凭据映射的记录。
 - **备份**　`backups/` 保留最近 14 份每日 V5 快照，`organization-backups/` 保留最近 4 份整理前快照。完整 JSON 导出含历史和回收站。恢复调度策略及整理记录需使用 SQLite 快照。真实数据、备份、凭据和日志均应保存在仓库之外的受控存储中或受保护的本地忽略目录。
 
@@ -369,7 +420,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 | GET /memory/context | 分开返回公共规则与近期记忆 |
 | POST /memory/update | 传入 id、expected_revision 和更新字段 |
 
-普通作者可使用 17 个 MCP 工具，其中 5 个用于会话钩子和变更通知。用 `memory_projects` 与 `memory_stats` 查看范围。`memory_context`、`memory_list`、`memory_search` 和 `memory_related` 用于读取。`memory_write` 默认写入作者私有层，指定 `project` 时默认向授权项目共享，`session` 层必须带 `session_id`，有效期最多 24 小时。公共规则仅管理员可发布。项目交接用 `memory_handoff`。管理自己的记录可用 `memory_update`、`memory_history`、`memory_supersede` 和 `memory_delete`。软删除、替代或过期不会物理清除数据。
+普通作者可使用 17 个 MCP 工具，其中 5 个用于会话钩子和变更通知。用 `memory_projects` 与 `memory_stats` 查看范围。`memory_context`、`memory_list`、`memory_search` 和 `memory_related` 用于读取。`memory_write` 会判断未指定的范围和重要度，`session` 层必须带 `session_id`，有效期最多 24 小时。公共规则仅管理员可发布。显式项目交接使用 `memory_handoff`，会直接向项目共享。管理自己的记录可用 `memory_update`、`memory_history`、`memory_supersede` 和 `memory_delete`。软删除、替代或过期不会物理清除数据。
 
 [服务端](memory_service.py) 提供以下宿主集成接口。前四项只供宿主调用。它们都要求项目名和宿主提供的真实 `session_id`，完成事件还要求真实 `turn_id` 与 `summary`。作者由服务端凭据确定。宿主没有提供标识时应跳过事件。
 
@@ -402,14 +453,15 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 
 ### 测试与界面验收
 
-在准备好依赖和模型的开发副本中执行，使用默认 `V5_DISTANCE`，不要用 `-O` 关闭断言。
+在源码根目录使用 Python 3.12 运行离线回归。以下测试使用合成数据、内存中的 HTTP 报文和临时客户端目录，无需数据库、本地模型文件或网络。
 
 ```bash
-.venv/bin/python -m unittest -v test_jobs test_client
-.venv/bin/python test_v5.py
+python3 -B -m unittest -v test_assessment test_semantics test_records test_protocol test_client
 ```
 
-测试使用合成数据、临时目录和随机凭据，覆盖客户端过滤、自动整理、权限、迁移、HTTP / MCP、分块检索、并发去重、交接、回滚和 JSON 往返。签名重试通过模拟接收端验证。
+离线回归覆盖规则优先级、合成向量匹配、项目别名、快照解析、检索评分、HTTP / MCP 协议和客户端过滤。真实模型评估见 [evaluate_semantics.py](evaluate_semantics.py)。
+
+[test_jobs.py](test_jobs.py) 和 [test_v5.py](test_v5.py) 是单独的集成测试，涉及数据库和服务进程，涵盖自动整理、迁移、并发去重、交接、回滚和 JSON 往返。运行前需确认测试环境允许这些操作，使用隔离的开发副本、匹配的依赖、已缓存的模型及默认 `V5_DISTANCE`。保留断言，避免 `-O`。
 
 [设计规范](DESIGN.md) 定义灰阶主题、24 栏布局、间距和断点。[设计 Skill](.agents/skills/hahah-admin-design/SKILL.md) 可通过 `$hahah-admin-design` 调用。下列脚本用于检查设计变量和生成合成数据截图。第二项需要 Node.js、Playwright 和浏览器，这些都只用于开发。
 

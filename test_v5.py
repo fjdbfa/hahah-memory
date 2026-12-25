@@ -192,11 +192,11 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
         assert restored[field] == snap[field], (field, len(restored[field]), len(snap[field]))
     print("PASS full JSON round trip including versions and tombstones", resp, flush=True)
     # 暂时关闭向量服务，验证新写入可通过关键词找到，恢复后补齐向量。
-    m._embed_ready.clear()
+    m.encoder.ready.clear()
     fallback = tool("write", content="降级检索测试-portal", project="demo")["memory"]
     keyword = tool("search", q="降级检索测试", project="demo")
     assert not keyword["vector_ready"] and keyword["memories"][0]["id"] == fallback["id"]
-    m._embed_ready.set()
+    m.encoder.ready.set()
     m.backfill()
     assert req("stats")["vectors"] == req("stats")["total"]
     req("organization", who="writer-a", status=403)
@@ -270,7 +270,7 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     tool("session_start", **session)
     with m.closing(m.db()) as c:
         before = hooks.latest(c, project)
-        with patch.object(m, "index", side_effect=RuntimeError("fixture")):
+        with patch.object(m.storage, "index", side_effect=RuntimeError("fixture")):
             try:
                 m.dispatch(
                     m.identity(keys["writer-a"]),

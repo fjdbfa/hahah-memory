@@ -1793,6 +1793,24 @@
       function label(r) {
         return `<span class="pill ${esc(r.layer)}">${ico(symbols[r.layer], 13)}${layers[r.layer] || "—"}</span>`;
       }
+      // 列表只标出需要注意的变化，实际共享范围和重要度始终读取原记录。
+      function adviceBadges(r) {
+        const advice = r.assessment;
+        if (!advice) return "";
+        const privacy = advice.layer === "agent" && r.layer !== "agent";
+        const important = advice.importance >= 0.85 && r.importance < 0.85;
+        return (
+          (privacy ? `<span class="pill">${ico("lock", 13)}建议私有</span>` : "") +
+          (important ? `<span class="pill">${ico("spark", 13)}建议重要</span>` : "")
+        );
+      }
+      function adviceDetails(advice) {
+        if (!advice) return "";
+        return (
+          prop("spark", "重要度建议", `${Math.round(advice.importance * 100)}% · ${esc(advice.importance_reason)}`) +
+          prop("lock", "范围建议", `${esc(layers[advice.layer])} · ${esc(advice.scope_reason)}`)
+        );
+      }
       function tags(r, full = false) {
         return `<div class="wrap tags">${!full && r.project ? `<button class="tag" data-act="project" data-v="${esc(r.project)}">${ico("folder", 13)}<span class="clip">${esc(r.project)}</span></button>` : ""}${r.tags
           .slice(0, full ? 64 : 2)
@@ -1800,7 +1818,7 @@
             (t) =>
               `<button class="tag" data-act="tag" data-v="${esc(t)}"><span class="clip"># ${esc(t)}</span></button>`,
           )
-          .join("")}${!full && r.tags.length > 2 ? `<small>+${r.tags.length - 2}</small>` : ""}</div>`;
+          .join("")}${!full && r.tags.length > 2 ? `<small>+${r.tags.length - 2}</small>` : ""}${full ? "" : adviceBadges(r)}</div>`;
       }
       function browse(change = {}) {
         view = "mem";
@@ -2010,6 +2028,7 @@
  <hr><div class="details">
  ${prop("folder", "所属项目", r.project ? btn("project", r.project, "", "link", r.project) : "未指定")}
  ${prop("bars", "重要度", `<div class="row"><div class="meter" aria-hidden="true"><i style="width:${imp}%"></i></div>${imp}%</div>`)}
+ ${adviceDetails(r.assessment)}
  ${prop("eye", "被引用", r.access_count + " 次")} ${r.value_score != null ? prop("bars", "整理价值分", r.value_score + " / 100") : ""} ${r.classification && !r.project ? prop("folder", "自动分类", esc(r.classification)) : ""} ${r.auto_tags?.length ? prop("list", "检索标签", esc(r.auto_tags.join(" · "))) : ""} ${r.organization === "disputed" ? prop("check", "状态", "存在争议 · 已降权") : ""}
  ${r.score != null ? prop("search", "相关度", r.score) : ""}
  ${prop("time", "创建时间", stamp(r.created_at))}${prop("refresh", "最后更新", stamp(r.updated_at))}
@@ -2373,15 +2392,14 @@
         if (!modal.open) modal.showModal();
       }
       function editor(r) {
-        const layer =
-          r?.layer ||
-          (view === "public"
-            ? "public"
-            : filter.layer || (filter.project || view === "projects" ? "project" : "agent"));
+        // 新建时默认自动判断，保留已有的私有或会话筛选。公共范围始终需要明确选择。
+        const layer = r?.layer || (["agent", "session"].includes(filter.layer) ? filter.layer : "auto");
+        const choices = r ? layers : { auto: "自动判断", ...layers };
         popup(
           r ? "编辑记忆 #" + r.id : "新建记忆",
           `<form id="editor" class="stack"><div class="two"><label>来源 Agent<input name="agent" required maxlength="64" value="${esc(r?.agent || filter.agent || "admin")}" ${r ? "disabled" : ""}></label>
- <label>共享范围<select name="layer">${options(Object.entries(layers), layer)}</select></label></div>
+ <label>共享范围<select name="layer">${options(Object.entries(choices), layer)}</select></label></div>
+ ${r ? "" : '<small id="scopeHint">未指定项目时仅作者和管理员可见。指定项目后默认共享，识别为个人内容时转为私有。敏感内容请勿录入。</small>'}
  <label>所属项目<input list="known" name="project" maxlength="64" value="${esc(r?.project ?? filter.project ?? "")}" placeholder="选择或输入项目名"></label><datalist id="known">${options(
    projects.map((p) => [p.project, p.project]),
    "",
@@ -2391,7 +2409,8 @@
  <label>标签<input name="tags" placeholder="多个标签以逗号分隔" value="${esc(r?.tags.join("，"))}"></label>
  <div class="two"><label>重要度 <output id="percent"></output><input name="importance" type="range" min="0" max="100" step="1" style="padding:0" value="${Math.round((r?.importance ?? 0.5) * 100)}"></label>
  <label id="expiry">保留天数<input name="days" type="number" min="0" max="3650" placeholder="${r ? "留空不改，0 取消过期" : "留空长期保留"}"></label></div>
- <label class="row"><input type="checkbox" name="pinned" ${r?.pinned ? "checked" : ""}>置顶记忆</label>
+ <div class="row wrap">${r ? "" : '<label class="row"><input type="checkbox" name="autoImportance" checked>自动判断重要度</label>'}
+ <label class="row"><input type="checkbox" name="pinned" ${r?.pinned ? "checked" : ""}>置顶记忆</label></div>
  <div class="between">${btn("close", "取消")}<button class="btn primary">保存记忆</button></div></form>`,
         );
         const form = $("#editor"),
@@ -2405,10 +2424,13 @@
           f.project.required = f.layer.value === "project";
           f.pinned.disabled = pub;
           if (pub) f.pinned.checked = true;
-          $("#percent").textContent = f.importance.value + "%";
+          if (!r) $("#scopeHint").hidden = f.layer.value !== "auto";
+          f.importance.disabled = Boolean(f.autoImportance?.checked);
+          $("#percent").textContent = f.importance.disabled ? "自动" : f.importance.value + "%";
         }
         adjust();
         f.layer.onchange = adjust;
+        if (!r) f.autoImportance.onchange = adjust;
         f.importance.oninput = adjust;
         form.onsubmit = async (e) => {
           e.preventDefault();
@@ -2419,8 +2441,8 @@
               content: f.content.value.trim(),
               project: f.project.value.trim(),
               session_id: f.session_id.value.trim(),
-              layer: f.layer.value,
-              importance: f.importance.value / 100,
+              layer: f.layer.value === "auto" ? undefined : f.layer.value,
+              importance: f.importance.disabled ? undefined : f.importance.value / 100,
               pinned: f.pinned.checked,
               tags: f.tags.value
                 .split(/[,，]/)
@@ -2436,7 +2458,8 @@
             );
             modal.close();
             active = result.memory;
-            notify(result.duplicate ? "同一范围已有相同内容，未重复写入" : "记忆已保存");
+            const saved = `已保存 · ${layers[active.layer]} · 重要度 ${Math.round(active.importance * 100)}%`;
+            notify(result.duplicate ? "同一范围已有相同内容，未重复写入" : saved);
             if (!r) {
               page = 0;
               if (view === "projects") return go("projects");

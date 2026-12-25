@@ -64,10 +64,17 @@ let rows = Array.from({ length: 13 }, (_, i) => {
     created_at: now - 87123,
     updated_at: now - [300, 1080, 3600, 7200, 14400, 18000][i % 6],
     revision: "r" + i,
+    assessment: {
+      importance: 0.5,
+      importance_reason: "一般记录",
+      layer: layer === "public" ? "agent" : layer,
+      scope_reason: layer === "public" ? "涉及个人偏好" : layer === "agent" ? "保持作者私有" : "限当前授权项目",
+    },
   };
 });
 let requests = [];
 let conflictId;
+let saved;
 const fixtures = {
   organization: {
     hooks: {
@@ -145,6 +152,7 @@ const fixtures = {
         params = u.searchParams;
       if (op === "admin") return route.fulfill({ contentType: "text/html; charset=utf-8", body: admin });
       requests.push(op);
+      if (op === "write" || op === "update") saved = route.request().postDataJSON();
       let result = fixtures[op] || {};
       if (op === "delete") {
         const { id, expected_revision } = route.request().postDataJSON();
@@ -260,12 +268,27 @@ const fixtures = {
     await p.waitForSelector("[data-act=revision]");
     await click("tab", 0);
     await click("edit");
+    assert.equal(await p.locator('[name="autoImportance"]').count(), 0);
     await p.click("#editor .primary");
     await p.waitForSelector("dialog", { state: "hidden" });
+    assert.equal(saved.importance, 0.85);
+    assert.equal(saved.layer, "project");
     await click("new");
+    assert.equal(await p.inputValue('[name="layer"]'), "auto");
+    assert(await p.isDisabled('[name="importance"]'));
     await p.fill("[name=content]", "test");
     await p.click("#editor .primary");
     await p.waitForSelector("dialog", { state: "hidden" });
+    assert(!("layer" in saved) && !("importance" in saved));
+    await click("new");
+    await p.selectOption('[name="layer"]', "agent");
+    await p.uncheck('[name="autoImportance"]');
+    await p.fill('[name="importance"]', "0");
+    await p.fill("[name=content]", "手动选择");
+    await p.click("#editor .primary");
+    await p.waitForSelector("dialog", { state: "hidden" });
+    assert.equal(saved.importance, 0);
+    assert.equal(saved.layer, "agent");
     await p.fill("#q", "项目");
     await p.press("#q", "Enter");
     await p.waitForSelector(".record");
@@ -402,6 +425,34 @@ const fixtures = {
     await click("back");
     await setWidth(1200);
     await checkWidth("long desktop");
+    // 原值与建议并列显示，刷新不得触发保存。窄屏验证同时存在两个建议标签的布局。
+    rows = [{
+      ...originalRows[0],
+      content: "已记录用户偏好，回复尽量简洁。",
+      importance: 0.5,
+      pinned: false,
+      assessment: {
+        layer: "agent", scope_reason: "涉及个人偏好",
+        importance: 0.85, importance_reason: "个人偏好",
+      },
+    }];
+    const since = requests.length;
+    await click("refresh");
+    await p.waitForSelector(".record .pill:text('建议私有')");
+    assert((await p.innerText(".record")).includes("建议重要"));
+    assert((await p.innerText("#inspect")).includes("项目共享"));
+    assert((await p.innerText("#inspect")).includes("50%"));
+    assert((await p.innerText("#inspect")).includes("85% · 个人偏好"));
+    assert((await p.innerText("#inspect")).includes("作者私有 · 涉及个人偏好"));
+    assert(requests.slice(since).every((op) => ["stats", "projects", "list"].includes(op)));
+    await shot("assessment");
+    await setWidth(320);
+    await checkWidth("assessment badges");
+    await click("select", 0);
+    await checkWidth("assessment details");
+    await click("back");
+    await setWidth(1200);
+    console.log("read-only recommendations and independent manual overrides OK");
     rows = originalRows;
     // 验证删除不清空工作区，保留未删除的行和输入内容，翻页记录按需补齐。
     await click("refresh");

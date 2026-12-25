@@ -10,9 +10,25 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from memory_server.assessment import HIGH_IMPORTANCE, KEEP_TAGS, assess
+
+# 整理任务和历史调用方使用的公开入口，自动评估实现在独立的纯规则模块中。
+__all__ = [
+    "DAY",
+    "HIGH_IMPORTANCE",
+    "KEEP_TAGS",
+    "VECTOR",
+    "Decision",
+    "Policy",
+    "assess",
+    "normalize_tags",
+    "plan",
+    "ranking_factor",
+    "tags_for",
+]
+
 DAY = 86_400
 LOW_SCORE = 20
-HIGH_IMPORTANCE = 0.85
 MERGE_DISTANCE = 0.12
 SIMILAR_DISTANCE = 0.16
 BRIEF_SIZE = 6
@@ -24,7 +40,6 @@ FULL_ACCESS_COUNT = 50
 FULL_READER_COUNT = 3
 DISPUTE_WEIGHT = 0.45
 WEIGHTS = (35, 20, 15, 15, 10, 5)
-KEEP_TAGS = frozenset({"keep", "长期保留", "永久保留", "核心规则", "用户规则", "user-rule"})
 FACT = re.compile(r"^([\w.\- /]{1,48})\s*[:：=]\s*([^\r\n]{1,160})$")
 TAG_WORDS = ("部署", "接口", "数据库", "安全", "测试", "交接", "开发规范", "偏好", "架构", "配置")
 VECTOR = struct.Struct("<512f")

@@ -170,6 +170,12 @@ def complete(c, sid, turn, text, write):
         return {"ok": True, "saved": not result.get("duplicate", False), "id": m["id"]}
 
 
+def close_revoked(c, row):
+    """授权已撤销时只关闭空闲会话，跳过总结和成果写入。"""
+    with c:
+        c.execute("UPDATE hook_session SET closed=1,dirty=0 WHERE sid=?", (row["sid"],))
+
+
 def finish(c, sid, user, project, write, idle=False):
     """只汇总本会话仍可见且版本没有变化的项目成果。已撤回、过期或已转私有的内容不再复制。"""
     cond, args = user.scope({"project": project, "layer": "project"})
