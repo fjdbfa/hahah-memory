@@ -2,6 +2,8 @@
 
 import re
 
+from .milestones import milestone_reason
+
 HIGH_IMPORTANCE = 0.85
 KEEP_TAGS = frozenset({"keep", "长期保留", "永久保留", "核心规则", "用户规则", "user-rule"})
 
@@ -42,7 +44,6 @@ DECISION = re.compile(
     r"|\b(?:architecture decision|decided to use|coding standard)\b",
     re.IGNORECASE,
 )
-MILESTONE = re.compile(r"已上线|已发布|已部署|验收通过|迁移完成|完成迁移|\bdeployed\b", re.IGNORECASE)
 RETIRED_RULE = re.compile(
     r"(?:已(?:经)?|现已|正式)(?:被|经)?(?:取消|解除|撤销|废止|作废|废除|失效|撤回)"
     r"|(?:限制|约束|规则|要求|规定|规矩|禁令)(?:现已|已被|已经|已)?(?:撤销|作废|取消|解除|失效|废止)"
@@ -102,8 +103,10 @@ def _importance(content: str, labels: set[str], semantic: str, sensitive: bool) 
         weight, basis = HIGH_IMPORTANCE, "语义判断：稳定的个人偏好"
     elif semantic == "decision" and COMMITMENT.search(effective) and not UNSETTLED.search(content):
         weight, basis = HIGH_IMPORTANCE, "语义判断：已确定的项目约束"
-    elif labels & {"handoff", "auto-session"} or MILESTONE.search(content):
-        weight, basis = 0.70, "项目里程碑或会话交接"
+    elif labels & {"handoff", "auto-session"}:
+        weight, basis = 0.70, "项目或会话交接"
+    elif milestone := milestone_reason(content, semantic):
+        weight, basis = 0.70, milestone
     elif RETIRED_RULE.search(content):
         weight, basis = 0.50, "已撤销或尚未生效的要求"
     else:

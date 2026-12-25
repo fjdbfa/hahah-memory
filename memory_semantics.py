@@ -46,9 +46,21 @@ EXAMPLES = {
         "系统架构已经定稿，统一由网关负责鉴权和路由。",
         "The team settled on a single database for all services going forward.",
     ),
+    "milestone": (
+        "已完成上线部署，测试记录同步完毕。",
+        "本次发版已经结束，线上服务健康检查正常，回归全部通过。",
+        "已完成系统备份、生产环境切换和发布后的验证。",
+        "所有生产流量都已切到新版，新集群开始对外提供服务。",
+        "这次升级顺利收官，正式环境已经跑在新版本上。",
+        "线上现在运行的是最新一版，生产检查都正常。",
+        "数据已全部迁入新库，核对通过，旧库下线。",
+        "项目最后一轮验收顺利通过，客户已经签收交付成果。",
+        "The release is live in production and all post-release checks passed.",
+    ),
     "routine": (
         "今天完成了接口测试，结果正常。",
-        "已完成上线部署，测试记录同步完毕。",
+        "完成了发布准备，计划明天部署到正式环境。",
+        "The production deployment failed and the system was restored from a backup.",
         "已经修复列表翻页的问题并同步了代码。",
         "正在讨论几个技术选项，还没有最终结论。",
         "测试环境暂时用 MySQL 做了一次验证。",
@@ -106,16 +118,21 @@ class SemanticMatcher:
     def match(self, packed: bytes, auto: bool) -> str:
         """综合每类最接近的两条样例，得分和相对优势都足够时才采纳。"""
         query = unit(packed)
-        scores = []
+        scores = {}
         for name, examples in self._groups[auto].items():
             top, second = sorted((math.sumprod(query, v) for v in examples), reverse=True)[:2]
-            scores.append((0.75 * top + 0.25 * second, name))
-        scores.sort(reverse=True)
-        best, label = scores[0]
+            scores[name] = 0.75 * top + 0.25 * second
+        # 新类不能挤掉原有的私有或决策判断。先独立检查原类别，再让里程碑参与比较。
+        milestone = scores.pop("milestone")
+        ranked = sorted(((score, name) for name, score in scores.items()), reverse=True)
+        best, label = ranked[0]
         minimum, margin = THRESHOLDS[auto]
-        if best < minimum or best - scores[1][0] < margin:
-            return ""
-        return label
+        confident = best >= minimum and best - ranked[1][0] >= margin
+        if confident and label in ("personal", "preference", "decision", "retired"):
+            return label
+        if milestone >= minimum and milestone - best >= margin:
+            return "milestone"
+        return label if confident else ""
 
     def classify(self, inputs: list[str], vectors: list[bytes] | None = None) -> list[str]:
         """写入复用已有向量。旧记录仅在缓存缺失时批量推理，不留存原文。"""

@@ -91,6 +91,18 @@ class SemanticTest(unittest.TestCase):
         self.assertEqual(self.new("来条普通记录。", "preference")["layer"], "project")
         self.assertEqual(self.new("我的私人笔记。", "decision")["layer"], "agent")
 
+    def test_milestone_write_and_advice(self):
+        """复用索引向量，写入与建议均识别意译，不能覆盖显式重要度或隐私。"""
+        text = "正式环境的流量现已全部交由新集群承接。"
+        row = self.new(text, "milestone", tags=["auto-task"])
+        self.assertEqual((row["layer"], row["importance"]), ("project", 0.70))
+        record = {"content": text, "tags": ["auto-task"], "layer": "project", "importance": 0.5}
+        advice = self.encoder.admin_assessments(self.admin, [record])[0]["assessment"]
+        self.assertEqual((record["importance"], advice["importance"]), (0.5, 0.70))
+        self.assertEqual(self.new(text, "milestone", importance=0)["importance"], 0)
+        self.assertEqual(self.new(text + "请勿共享。", "milestone")["layer"], "agent")
+        self.assertEqual(self.calls, [])
+
     def test_batch_cache(self):
         """首次批量计算时合并相同输入，刷新命中缓存，修改过的文本独立计算。"""
         self.assertEqual(self.matcher.classify(["a", "a", "b"]), ["preference"] * 3)

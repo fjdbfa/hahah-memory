@@ -107,6 +107,6 @@ class LocalEncoder:
             return
         text = primary_text(row["content"], row["tags"])
         label = self.classify([text], [vectors[0]])[0]
-        if label not in ("preference", "personal", "decision"):
+        if label not in ("preference", "personal", "decision", "milestone"):
             return
         fill_defaults(row, supplied, label)

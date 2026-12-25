@@ -182,5 +182,30 @@ def evaluate(baseline=None, cases=VALIDATION):
         print("semantic matches", {k: labels.count(k) for k in set(labels)})
 
 
+def evaluate_milestones():
+    """分别统计普通输入与自动任务的 70% 判断，不把项目里程碑混入 85% 决策统计。"""
+    import memory_service as service
+    from memory_server.assessment import assess
+    from memory_server.encoder import primary_text
+    from test_milestones import CONTRASTS, DELIVERED, NOT_DELIVERED, PARAPHRASES
+
+    encoder = service.encoder
+    if not encoder.semantic_ready:
+        raise RuntimeError("请先加载本地模型与语义原型")
+    groups = [(DELIVERED, 0.7), (PARAPHRASES, 0.7), (NOT_DELIVERED + CONTRASTS, 0.5)]
+    for tags in ([], ["auto-task"]):
+        for texts, target in groups:
+            inputs = [primary_text(text, ",".join(tags)) for text in texts]
+            labels = encoder.classify(inputs, encoder.embed(inputs))
+            for mode, values in (("rules", [""] * len(texts)), ("both", labels)):
+                wrong = []
+                for index, (text, label) in enumerate(zip(texts, values, strict=True)):
+                    result = assess(text, tags, "project", label)
+                    if (result["importance"], result["layer"]) != (target, "project"):
+                        wrong.append(index)
+                print("milestones", tags, mode, "target", target, "size", len(texts), "errors", wrong)
+
+
 if __name__ == "__main__":
     evaluate()
+    evaluate_milestones()

@@ -26,7 +26,7 @@ class AssessmentTest(unittest.TestCase):
             ("已确认用户偏好，必须使用短句。", [], "agent", 0.90),
             ("已记录个人笔记。", [], "agent", 0.50),
             ("已确认，请勿共享。", [], "agent", 0.50),
-            ("已完成部署，下一项仅自己可见。", [], "agent", 0.50),
+            ("已完成部署，下一项仅自己可见。", [], "agent", 0.70),
             ("已记录要求。", [" PRIVATE ", "Keep"], "agent", 0.90),
             ("联系地址 demo@example.invalid", [], "agent", 0.50),
             ("Completed. Keep this private.", [], "agent", 0.50),
