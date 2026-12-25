@@ -1,64 +1,343 @@
-# Hahah Shared Memory V5.2
+<h1 align="center">Hahah Memory</h1>
 
-多 Agent 长期记忆服务，提供 REST、MCP 和 Web 管理页。SQLite 保存正文和历史，FTS5 与 sqlite-vec 进行混合检索，长文本额外使用重叠分块。
+<p align="center">
+  <strong>多 Agent 共享记忆工作台</strong><br>
+  让下一位 Agent 知道项目做过哪些决定、验证了什么、还有什么待办。
+</p>
 
-## 管理端设计与验收
+<p align="center">
+  <code>V5.2</code> &nbsp; <code>Python 3.12</code> &nbsp; <code>SQLite</code> &nbsp; <code>MCP · REST</code>
+</p>
 
-项目根目录的 [DESIGN.md](DESIGN.md) 说明设计变量、24 栏布局、间距和断点。管理页仍由服务端直接返回 admin.html，无需前端构建。项目 Skill 位于 [.agents/skills/hahah-admin-design](.agents/skills/hahah-admin-design/SKILL.md)，可调用 `$hahah-admin-design` 检查设计与交互。
+<p align="center">
+  <a href="#deploy">部署</a> ·
+  <a href="#hooks">自动记忆</a> ·
+  <a href="#mcp">MCP</a> ·
+  <a href="#verify">验证入库</a> ·
+  <a href="#operations">运维</a> ·
+  <a href="DESIGN.md">设计</a>
+</p>
 
-已安装 V5.2 的环境可先备份 admin.html，直接替换页面文件，再刷新浏览器。保留已有数据库、角色和密钥，无需执行初始化脚本。视觉回归仅使用合成数据，开发测试所需的 Playwright 不属于服务端依赖。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/dark.png">
+  <img width="100%" src="docs/images/desktop.png" alt="Hahah Memory 桌面工作台，中间筛选记录，右侧查看记忆详情、相关记忆及历史版本">
+</picture>
 
-## V5.2 自动钩子
+<p align="center">
+  <a href="docs/images/desktop.png">浅色工作台</a> ·
+  <a href="docs/images/dark.png">深色工作台</a> ·
+  <a href="docs/images/center.png">自动整理</a> ·
+  <a href="docs/images/graph.png">记忆图谱</a><br>
+  <sub>所有截图均来自本地运行的管理页，使用合成数据。</sub>
+</p>
 
-服务端统一处理项目权限、格式校验、分类、事务去重、站内通知和交接。管理页「自动整理 → 自动钩子」可查看会话、成果、变更和投递重试。旧客户端仍可用原工具，传 project 的 list、context、search、related、write、handoff 会附带最近 5 条变更。没有客户端会话事件时，服务端无法主动感知对话的开始或结束，也不会从聊天记录猜测成果。
+<details>
+<summary><strong>查看更多界面</strong> · 登录、记忆图谱、平板与手机</summary>
 
-| 宿主事件 | MCP 工具 | 自动处理 |
+| 管理员登录 | 记忆图谱 |
+| :---: | :---: |
+| [![管理员连接记忆库](docs/images/login.png)](docs/images/login.png) | [![按相似度查看记忆之间的关联](docs/images/graph.png)](docs/images/graph.png) |
+
+<p align="center">
+  <img src="docs/images/tablet.png" width="48%" alt="平板上的搜索和筛选栏">
+  <img src="docs/images/mobile.png" width="23%" alt="手机上的记忆列表">
+  <img src="docs/images/detail.png" width="23%" alt="手机上的记忆详情与版本入口">
+</p>
+
+</details>
+
+Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆。Agent B 下次打开同一项目时就能读到这条结论。Agent A 的私有笔记仍留在自己的空间里。
+
+- **按范围共享**　区分作者私有、项目共享、短期会话和公共规则。每个 Agent 使用独立凭据。
+- **按内容检索**　SQLite 保存原文与历史版本。FTS5 匹配关键词，sqlite-vec 召回语义相关片段，长文按重叠区间分块。
+- **自动整理**　本地规则与向量模型负责分类、归并和归档。管理员可以查看批次、撤回最近一轮整理和恢复历史版本。
+
+<a name="deploy"></a>
+
+## 部署服务
+
+以下示例使用 **Linux、Python 3.12 和一个普通用户**。准备 Git、curl、venv，以及支持 FTS5、trigram 和加载扩展的 SQLite。管理页由服务端直接提供，无需构建前端。
+
+> [!IMPORTANT]
+> 已经有记忆库时，请先看[升级与备份](#upgrade)。以下初始化命令只用于全新安装。
+
+### 1. 安装依赖并生成身份
+
+```bash
+cd "$HOME"
+git clone https://github.com/fjdbfa/hahah-memory.git
+cd hahah-memory
+umask 077
+python3.12 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python stage.py
+```
+
+[stage.py](stage.py) 在仓库根目录生成 `roles.json` 和 `keys/`。任一已存在时会拒绝覆盖。上线前请核对项目授权，移除不用的示例身份。
+
+| 凭据文件 | 用途 | 默认权限 |
 | --- | --- | --- |
-| SessionStart | memory_session_start | 加载指定项目的有效共享记忆和摘要 |
-| UserPromptSubmit | memory_session_poll | 每次最多取 5 条变更，有变化时刷新上下文，不上传提问 |
-| Stop | memory_task_complete | 提取至多 4 行、640 字的结果或待办，按会话和轮次去重 |
-| SessionEnd | memory_session_end | 汇总最近 6 个版本未变的有效成果，生成共享交接 |
-| 按游标读取 | memory_changes | 传 project、cursor，最多 50 条，more 为真时用响应游标继续 |
+| `keys/admin` | 管理员登录工作台 | 全库管理，仅交给管理员 |
+| `keys/writer-a` | 示例 Agent A | 读写 `demo`、`docs` |
+| `keys/writer-b` | 示例 Agent B | 读写 `demo`、`private-demo` |
+| `keys/legacy` | 只读客户端 | 读取 `demo`，不能运行会话钩子 |
 
-- 新增的 4 个生命周期工具只供接入宿主调用。作者身份由服务端凭据决定，必须传 project 和真实 session_id。完成事件还要传 turn_id 和 summary。会话开始和轮询均可登记真实会话。不要让模型猜测标识。REST 前四项用 POST /memory/ 加去掉 memory_ 的工具名，变化查询使用 GET /memory/changes。旧只读凭据可按授权拉取变更。
-- 只保存标识摘要和任务引用。每次完成后将合规成果作为项目记忆保存，标签为 auto-task。会话结束或空闲约 30 分钟后生成带 auto-session 与 handoff 标签的独立记忆。只有新增有效任务才会生成交接。删除源记录不会追溯删除已经独立生成的交接。关闭超过 30 天的会话元数据和已投递的旧通知自动清理。中断很久的客户端可重新加载项目上下文。
-- 通知与原写入一起提交，含序号、项目、记录编号、类型和时间。覆盖新建、更新、置顶、删除、恢复、替代和移出。私有层、会话层和公共层不发布到项目。站内通知在下次调用时读取。权限变动以当前 roles.json 为准。
-- 摘要使用本地规则筛选，跳过代码块、常见敏感字段和有风险的行。规则无法识别所有秘密，也可能漏掉有效成果。只映射明确允许全项目成员查看成果的目录。客户端不读取对话文件，断网时跳过本次事件，不在磁盘缓存原始对话。已成功保存的任务可由服务端空闲收尾。
-- V5.1 升级前备份完整源码和 SQLite 快照，保留身份、模型和项目配置。替换 memory_service.py、admin.html，加入 memory_hooks.py、hook_summary.py，使用原环境重启。保留 memory_jobs.py 和 memory_policy.py。首次启动只为后续的变更建立事件流。完成后核对健康状态、记录和索引。勿重跑 stage.py。
-- 运行 `.venv/bin/python -m unittest -v test_jobs test_client` 和 `.venv/bin/python test_v5.py` 验证钩子与回归。后者在隔离的合成环境中串测适配器、HTTP、MCP、权限、回滚、空闲交接及签名重试，模拟投递不会连接外部接收方。
+### 2. 下载模型并启动
 
-### 客户端接入
+在仓库根目录执行。首次下载模型需要联网，服务启动时只加载 `models/` 中的本地文件。
 
-把 memory_client.py 与 hook_summary.py 放在同一受信的用户目录。仅在该目录建立 client.local.json，填写固定 HTTPS 服务地址、作者密钥所在环境变量名和明确授权的绝对路径。按目录边界匹配子目录，最具体的配置优先。不要把真实密钥写入配置。
+```bash
+.venv/bin/python -c 'from fastembed import TextEmbedding; TextEmbedding(model_name="BAAI/bge-small-zh-v1.5", cache_dir="models")'
+.venv/bin/python memory_service.py
+```
+
+### 3. 确认服务可用
+
+保持服务运行，在服务器的另一个终端执行健康检查。
+
+```bash
+curl -fsS http://127.0.0.1:8765/memory/health
+```
+
+```json
+{
+  "ok": true,
+  "version": "5.2.0",
+  "service": "shared-memory",
+  "model": "BAAI/bge-small-zh-v1.5",
+  "vector_ready": true
+}
+```
+
+- `ok` 为 `true` 表示服务可用。`vector_ready` 为 `false` 时仍可用关键词检索，检查模型目录、文件权限和下载是否完整。
+- 在服务所在机器打开 [本机管理页](http://127.0.0.1:8765/memory/admin)，使用 `keys/admin` 的内容登录。远程机器可先在自己的电脑运行 `ssh -N -L 8765:127.0.0.1:8765 user@server`，再打开同一链接。
+- 服务只监听 `127.0.0.1`。可用 `MEMORY_PORT` 调整端口，并同步修改代理和检查命令。自动整理、备份和交接随服务启动，**同一份库只运行一个服务进程**。
+
+<details>
+<summary><strong>长期运行</strong> · 用 systemd 管理服务</summary>
+
+以下示例使用[用户级 systemd](https://man7.org/linux/man-pages/man5/systemd.unit.5.html)，假定仓库位于 `~/hahah-memory`。先用 Ctrl+C 停止前台进程，用同一个用户执行 `mkdir -p ~/.config/systemd/user`，再创建 `~/.config/systemd/user/hahah-memory.service`。如果安装目录不同，请同时调整工作目录和启动路径。
+
+```ini
+[Unit]
+Description=Hahah Memory
+
+[Service]
+WorkingDirectory=%h/hahah-memory
+ExecStart=%h/hahah-memory/.venv/bin/python %h/hahah-memory/memory_service.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now hahah-memory.service
+systemctl --user status hahah-memory.service
+journalctl --user -u hahah-memory.service -n 50
+```
+
+如需在退出登录后继续运行，请让主机管理员为该服务用户[开启退出后运行](https://man7.org/linux/man-pages/man1/loginctl.1.html)（`loginctl enable-linger`）。修改配置后使用 `systemctl --user restart hahah-memory.service` 重启，再检查健康接口。
+
+</details>
+
+### 4. 给客户端提供 HTTPS 地址
+
+自动钩子只连接受信任的 HTTPS 服务。下面以 `memory.example.org` 为例，替换为你自己的域名。将域名指向服务器，配置有效证书，让反向代理保留 `/memory/` 路径和 `Authorization` 请求头。不要对外提供仓库目录或把 `8765` 暴露到公网。
+
+如果已安装 Caddy 且域名可签发证书，可将以下站点加入 Caddyfile，重载后由 [Caddy 反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) 转发请求。
+
+```caddyfile
+memory.example.org {
+    reverse_proxy /memory/* 127.0.0.1:8765
+}
+```
+
+在客户端执行 `curl -fsS https://memory.example.org/memory/health`，确认直接返回上面的 JSON，再配置钩子。
+
+| 用途 | 地址 | 凭据 |
+| --- | --- | --- |
+| 浏览器管理页 | `https://memory.example.org/memory/admin` | 管理员 |
+| 自动钩子的 `endpoint` | `https://memory.example.org/memory` | 项目作者 |
+| MCP 客户端的 `url` | `https://memory.example.org/memory/mcp` | 对应 Agent |
+
+<a name="hooks"></a>
+
+## 配置 Codex 自动记忆
+
+以下步骤在**运行 Codex 的电脑**上完成。钩子通过 REST 运行，单独配置 MCP 可以让 Agent 主动查找记忆。只配 MCP 时，服务端收不到会话开始和结束事件。
+
+| 宿主事件 | 触发时机 | 发生的事 |
+| --- | --- | --- |
+| `SessionStart` | 开始或恢复会话 | 加载当前项目的共享记忆与摘要 |
+| `UserPromptSubmit` | 提交问题时 | 每次最多读取 5 条变更，有变化时刷新上下文，不上传问题 |
+| `Stop` | 主 Agent 完成一轮回复后 | 从最后的回复提取至多 4 行、合计 640 字的成果或待办，按会话和轮次去重 |
+| `SessionEnd` | 会话结束时 | 有新成果时，汇总最近至多 6 条仍有效且版本未变的成果，生成交接 |
+
+> [!WARNING]
+> 钩子写入的成果对**同项目的授权成员**可见。只映射允许共享的工作目录。规则会跳过代码块、疑问句和常见敏感字段，但无法识别所有秘密。请勿把整个用户主目录映射为共享项目。
+
+### 1. 放置脚本并限定项目
+
+把同一版本的 [memory_client.py](memory_client.py) 和 [hook_summary.py](hook_summary.py) 放在仅由自己管理的目录，与你要记录的项目分开。客户端只用 Python 标准库。假设本机用户名为 `alice`，目录如下。
+
+```text
+/home/alice/.local/share/hahah-memory/
+├── memory_client.py
+├── hook_summary.py
+└── client.local.json
+```
+
+在脚本旁新建 `client.local.json`，把示例域名和工作目录换成实际值。
 
 ```json
 {
   "endpoint": "https://memory.example.org/memory",
   "key_env": "SHARED_MEMORY_WRITER_KEY",
-  "projects": {"/home/example/demo": "demo"}
-}
-```
-
-将下列事件合并到本机用户的 hooks.json，替换为实际的绝对路径，不覆盖其他钩子。Windows 下可在命令中用带引号的正斜杠路径。按 [Codex 钩子文档](https://developers.openai.com/codex/hooks/) 审阅并信任新定义，再开启新会话。其他宿主也可传入同名 JSON 事件或直接接入 REST。没有原生事件的客户端需在宿主集成，服务端不会自行读取其会话。
-
-```json
-{
-  "hooks": {
-    "SessionStart": [{"hooks":[{"type":"command","command":"python3 -I /opt/shared-memory/memory_client.py","timeout":7}]}],
-    "UserPromptSubmit": [{"hooks":[{"type":"command","command":"python3 -I /opt/shared-memory/memory_client.py","timeout":7}]}],
-    "Stop": [{"hooks":[{"type":"command","command":"python3 -I /opt/shared-memory/memory_client.py","timeout":7}]}],
-    "SessionEnd": [{"hooks":[{"type":"command","command":"python3 -I /opt/shared-memory/memory_client.py","timeout":3}]}]
+  "projects": {
+    "/home/alice/work/demo": "demo"
   }
 }
 ```
 
-### 可选 Webhook
+- `endpoint` 必须是直达的 HTTPS 地址，路径为 `/memory`，不能附带账号、查询参数或片段。客户端拒绝重定向。
+- `key_env` 只写环境变量名。`projects` 左边是实际工作区的绝对路径，右边是 `roles.json` 授权的项目名。匹配真实目录及子目录，有重叠时以最具体的路径为准。
+- Windows 可以把左侧路径改为 `C:/work/demo`。第二位 Agent 若要加入同一个项目，将它自己的工作目录映射到 `demo`，使用独立的 `writer-b` 凭据。
 
-默认不向外发送。只有服务器属主可在服务目录创建权限 0600 的 webhooks.json，内容为 JSON 数组。每项指定一个规范项目名 project、受信任的 HTTPS 接收地址 url 和独立随机 secret（至少 32 个字符）。不使用查询串、跳转或 URL 身份信息。配置变更后重启。每个新订阅从当前序号开始，不回放历史。只发项目变更元数据。
+### 2. 提供作者密钥
 
-接收端应检查 X-Memory-Time 时间戳的新鲜度，使用共享密钥对时间戳、英文句点及原始请求体的拼接字节计算 HMAC-SHA256，常量时间比对 X-Memory-Signature 中 sha256= 后的十六进制值。以 events 数组中的 seq 幂等处理，成功后回复 2xx。失败按 15 秒至 1 小时退避，成功才推进持久游标。长期故障会积压事件，请监控磁盘空间。
+通过安全渠道取得对应作者密钥，例如 `keys/writer-a` 的内容。推荐由本机秘密管理工具注入 `SHARED_MEMORY_WRITER_KEY`。临时验证也可使用下面的方式，输入时不回显。**不要使用管理员密钥，也不要把值写进项目、钩子命令或聊天记录。**
 
-## V5.1 自动整理
+**Bash**
+
+```bash
+read -r -s -p 'Writer key: ' SHARED_MEMORY_WRITER_KEY
+echo
+export SHARED_MEMORY_WRITER_KEY
+```
+
+**Windows PowerShell**
+
+```powershell
+$secret = Read-Host 'Writer key' -AsSecureString
+$env:SHARED_MEMORY_WRITER_KEY = [System.Net.NetworkCredential]::new('', $secret).Password
+Remove-Variable secret
+```
+
+这些命令只对当前终端及其子进程有效。配置完下一步后，从这个终端启动 Codex CLI。使用桌面端时，请确保启动它的进程也能取得该变量，再完全退出并重启应用。
+
+### 3. 注册并信任四个钩子
+
+把下面的配置合并到用户级 `$CODEX_HOME/hooks.json`。默认位置为 Linux / macOS 的 `~/.codex/hooks.json` 或 Windows 的 `%USERPROFILE%\.codex\hooks.json`。若已有同名事件，向对应数组追加配置，保留原有钩子。每个事件只注册一次。
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      { "hooks": [
+        { "type": "command", "command": "/usr/bin/python3 -I /home/alice/.local/share/hahah-memory/memory_client.py", "timeout": 7 }
+      ] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [
+        { "type": "command", "command": "/usr/bin/python3 -I /home/alice/.local/share/hahah-memory/memory_client.py", "timeout": 7 }
+      ] }
+    ],
+    "Stop": [
+      { "hooks": [
+        { "type": "command", "command": "/usr/bin/python3 -I /home/alice/.local/share/hahah-memory/memory_client.py", "timeout": 7 }
+      ] }
+    ],
+    "SessionEnd": [
+      { "hooks": [
+        { "type": "command", "command": "/usr/bin/python3 -I /home/alice/.local/share/hahah-memory/memory_client.py", "timeout": 3 }
+      ] }
+    ]
+  }
+}
+```
+
+1. 替换四处解释器和脚本路径，保留 `-I` 隔离模式。Windows 装有 Python 启动器时，四处 `command` 可以改成 `py -3.12 -I C:/Users/alice/.local/share/hahah-memory/memory_client.py`。路径有空格时在 JSON 字符串内用 `\"` 包住路径。
+2. 启动 Codex CLI，打开 `/hooks`，逐项核对脚本路径、内容和超时时间，信任以上四项。修改定义后需要重新审阅。[Codex Hooks 文档](https://developers.openai.com/codex/hooks/)
+3. 进入已映射的工作目录，**新开一个会话**，让宿主触发 `SessionStart`。无需让模型调用启动工具或填写会话编号。
+
+<a name="mcp"></a>
+
+### 可选 · 接入 MCP 工具
+
+将以下配置合并到 Codex 用户目录下的 `config.toml`，复用上面的作者环境变量。重启后可用 `memory_projects` 检查授权，用 `memory_search` 搜索 `demo`。其他支持 HTTP MCP 的客户端也可使用同一入口和独立作者凭据。[Codex MCP 文档](https://developers.openai.com/codex/mcp/)
+
+```toml
+[mcp_servers.shared_memory]
+url = "https://memory.example.org/memory/mcp"
+bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
+```
+
+<a name="verify"></a>
+
+## 验证自动记忆是否入库
+
+在允许写入测试数据的 `demo` 项目中完成一次小任务，例如请 Agent 检查当前项目的 README 是否存在，最后用一句话写出检查结果。如果文件存在，回复可以是“已确认项目中存在 README 文件。”
+
+| 什么时候看 | 去哪里看 | 成功标志 |
+| --- | --- | --- |
+| 新会话开始后 | 自动整理 → 自动钩子 | 刷新后可看到进行中会话 |
+| 回复完整结束后 | 全部记忆 → 选择 `demo` → 搜索 `README` | 正文与本次成果一致，并带有 `auto-task` 标签 |
+| 关闭会话或空闲约 30 分钟后 | 全部记忆 → 选择 `demo` | 有效新成果生成一条带 `auto-session` 和 `handoff` 标签的交接 |
+| 另一位成员进入项目后 | 同项目的新会话或 `memory_search` | 授权作者能查到刚保存的成果 |
+
+**判断是否入库，请以项目中的具体记录为准。** “保留任务”和“站内变更”是汇总数字。当前回复尚未结束时，`Stop` 还没有执行。
+
+<details>
+<summary><strong>查看自动钩子面板</strong> · 进行中会话、保留任务、站内变更与投递状态</summary>
+
+![自动整理页中的计划任务、钩子状态和项目摘要](docs/images/center.png)
+
+</details>
+
+<details>
+<summary><strong>没有找到新记录？</strong> 按触发顺序排查</summary>
+
+| 现象 | 优先检查 |
+| --- | --- |
+| 没有会话 | `/hooks` 中是否已信任四项，工作目录是否匹配，脚本路径和 Python 是否有效 |
+| 健康检查正常，钩子被跳过 | 健康接口无需密钥。检查 Codex 是否继承作者变量、该身份是否有项目写权限、HTTPS 证书是否受信任、请求是否发生重定向 |
+| 有会话，没有成果 | 回复需含明确的结果或待办。纯代码、疑问句、疑似敏感信息、重复轮次、子 Agent 事件或宿主缺少 `turn_id` 都可能跳过 |
+| 有成果，没有交接 | 等待结束事件或空闲收尾。被撤回、过期、转私有或版本已变化的成果不会被复制到新交接中 |
+| 终端出现 `shared-memory hook skipped` | 查看后面的异常类型，检查配置、网络和权限。失败不会阻断正常对话，也不会把原始对话缓存到磁盘重发 |
+
+适配器只处理宿主提供的事件，不读取对话文件。它不会上传用户问题、工具日志或工作目录字段。服务端可以为空闲会话收尾，但无法补回从未收到的成果。交接是独立记录，删除来源后如需清除交接，请单独处理。
+
+</details>
+
+<a name="operations"></a>
+
+## 运维与开发
+
+<a name="upgrade"></a>
+
+### 升级与备份
+
+1. **先停写并做快照。** 备份完整源码、`keys/`、`roles.json`、`project-aliases.json`、`models/` 和可选的 `webhooks.json`。用 SQLite 备份接口保存 `memory.db` 的一致性快照，并在独立目录验证能否恢复。请勿只复制运行中的主库文件。
+2. **先在副本演练。** 用新版本的完整源码和匹配的依赖启动副本，保留原身份映射。演练时隔离外部通知，避免重复投递。已有安装请勿重新运行 `stage.py`。
+3. **核对后再切换。** 对比升级前后的记忆总数、项目权限、版本历史、回收站、健康检查和向量状态。需要回退时先停止新进程，成套恢复旧源码、配置和数据库快照。快照之后写入的内容需另行保留。
+
+<details>
+<summary>版本差异、历史数据与快照保留期</summary>
+
+- **只更新 V5.2 管理页**　先备份并替换 [admin.html](admin.html)，刷新浏览器即可，无需迁移数据库。
+- **V5.1 升至 V5.2**　更新 `memory_service.py`、`admin.html`，加入 `memory_hooks.py`、`hook_summary.py`，保留整理模块。事件流从升级后的变更开始，客户端需单独配置钩子。
+- **从 V5.0 升级**　还需带上 `memory_jobs.py`、`memory_policy.py`。启动后会建立自动整理相关表。
+- **更早版本**　V5 使用源码目录中的数据库和分身份凭据，旧的 `api-key.txt`、`MEMORY_DB`、`MEMORY_KEY_FILE` 不再生效。启动时可迁移兼容旧表。已有项目的普通记录进入项目共享层，未归类记录归原作者。管理员仍可查看缺少作者凭据映射的记录。
+- **备份**　`backups/` 保留最近 14 份每日 V5 快照，`organization-backups/` 保留最近 4 份整理前快照。完整 JSON 导出含历史和回收站。恢复调度策略及整理记录需使用 SQLite 快照。真实数据、备份、凭据和日志均应保存在仓库之外的受控存储中或受保护的本地忽略目录。
+
+</details>
+
+<details>
+<summary><strong>自动整理</strong> · 默认时间表、保护规则和撤回</summary>
 
 管理页的「自动整理」提供运行日志、策略配置、项目摘要和最近一轮撤回。调度器随服务启动，按北京时间工作，不需要外部大模型密钥。请使用单个服务进程运行调度器。
 
@@ -69,28 +348,16 @@
 | 周日 04:00、每月 1 日 05:00 | 项目摘要与全库深度整理 |
 
 - `memory_policy.py` 负责规则和向量分析。`memory_jobs.py` 负责任务调度、批次、快照及回滚。摘要来自同一项目内用户有权读取的有效共享片段，调用 `memory_context` 并指定 project 可获取 project_summary。
-- 归并只在同作者、同项目、同层和同会话内执行。向量接近仅用于提示；等价内容才会折叠。不同值冲突默认保留并降权，双方都标注 `single-value` 时可自动取代。不会改写原文或扩大共享范围。
+- 归并只在同作者、同项目、同层和同会话内执行。向量相似只作提示，等价内容才会折叠。不同值冲突默认保留并降权，双方都标注 `single-value` 时可自动取代。不会改写原文或扩大共享范围。
 - 默认连续 90 天低于 20 分才冷归档。公共、置顶、重要度至少 85% 或标注 `keep` 的记忆受保护，显式到期仍生效。撤回最近批次会暂停自动整理，重新启用后再计算。
 - 管理员可用 GET /memory/organization 查看状态，POST /memory/organization-run 立即整理，POST /memory/organization-config 保存策略，POST /memory/organization-undo 撤回指定的当前批次。
-- V5.0 升级前请先备份数据库和本地配置，保留现有 keys、roles.json、project-aliases.json、models 与 memory.db。更新上述两个模块以及 memory_service.py、admin.html 后重启，首次启动自动建整理表。已有安装不要重跑 stage.py。整理前快照保留最近 4 份，位于 organization-backups/。还原调度策略和整理记录需使用 SQLite 快照。
 
-## 全新安装
+</details>
 
-在 Linux 上使用 Python 3.12，SQLite 需支持 FTS5、trigram 和加载扩展。在项目根目录执行以下命令。首次准备模型需要联网，服务启动时只读取本地模型。
+<details>
+<summary><strong>接口速查</strong> · REST、17 个 MCP 工具与共享范围</summary>
 
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python stage.py
-.venv/bin/python -c 'from fastembed import TextEmbedding; TextEmbedding(model_name="BAAI/bge-small-zh-v1.5", cache_dir="models")'
-.venv/bin/python memory_service.py
-```
-
-- 初次运行 `stage.py` 会创建 `roles.json` 和 `keys/`，已存在时会拒绝覆盖。管理员使用 `keys/admin`。两个示例作者 writer-a 和 writer-b 共享 demo 项目，legacy 只有读取权限。部署前按需删除示例身份或调整项目列表。不要把管理员凭据交给 Agent。
-- 默认绑定 `127.0.0.1:8765`，端口可用 `MEMORY_PORT` 设置。服务端凭据通过 `Authorization: Bearer <key>` 传递。远程部署请使用 HTTPS。管理页包含自动钩子状态。
-- 可选的 `project-aliases.json` 为别名映射，例如 `{"示例项目":"demo"}`。未指定项目时，分类建议不会自动共享私有记忆。`V5_DISTANCE` 默认为 0.39，是向量召回的最大余弦距离，可用自己的样本校准。
-
-## 接口和范围
+除健康检查和管理页静态入口外，API 使用 `Authorization: Bearer <key>`。管理页登录后仍需管理员凭据才能读写数据。
 
 | 路径 | 用途 |
 | --- | --- |
@@ -102,12 +369,53 @@ python3 -m venv .venv
 | GET /memory/context | 分开返回公共规则与近期记忆 |
 | POST /memory/update | 传入 id、expected_revision 和更新字段 |
 
-普通作者可使用 17 个 MCP 工具，其中 5 个用于会话钩子和变更通知。用 `memory_projects` 与 `memory_stats` 查看范围；`memory_context`、`memory_list`、`memory_search` 和 `memory_related` 用于读取。`memory_write` 默认写入作者私有层，指定 project 时默认向授权项目共享，session 层必须带 session_id，有效期最多 24 小时。公共规则仅管理员可发布。项目交接用 `memory_handoff`。管理自己的记录可用 `memory_update`、`memory_history`、`memory_supersede` 和 `memory_delete`。软删除、替代或过期不会物理清除数据。
+普通作者可使用 17 个 MCP 工具，其中 5 个用于会话钩子和变更通知。用 `memory_projects` 与 `memory_stats` 查看范围。`memory_context`、`memory_list`、`memory_search` 和 `memory_related` 用于读取。`memory_write` 默认写入作者私有层，指定 `project` 时默认向授权项目共享，`session` 层必须带 `session_id`，有效期最多 24 小时。公共规则仅管理员可发布。项目交接用 `memory_handoff`。管理自己的记录可用 `memory_update`、`memory_history`、`memory_supersede` 和 `memory_delete`。软删除、替代或过期不会物理清除数据。
 
-## 迁移与验证
+[服务端](memory_service.py) 提供以下宿主集成接口。前四项只供宿主调用。它们都要求项目名和宿主提供的真实 `session_id`，完成事件还要求真实 `turn_id` 与 `summary`。作者由服务端凭据确定。宿主没有提供标识时应跳过事件。
 
-旧版本升级前先停止写入，使用 SQLite 备份接口保存完整快照。用独立副本验证迁移，不要直接覆盖生产库。V5 使用源码目录下的 `memory.db`、`roles.json`、`keys/` 和 `models/`，不再使用单个 api-key.txt 或旧的 MEMORY_DB、MEMORY_KEY_FILE 配置。请为每个客户端单独配置身份。
+| 事件 | REST | MCP |
+| --- | --- | --- |
+| 会话开始 | `POST /memory/session_start` | `memory_session_start` |
+| 提交问题 | `POST /memory/session_poll` | `memory_session_poll` |
+| 轮次完成 | `POST /memory/task_complete` | `memory_task_complete` |
+| 会话结束 | `POST /memory/session_end` | `memory_session_end` |
+| 读取变更 | `GET /memory/changes` | `memory_changes` |
 
-首次启动会创建空库或迁移兼容的旧表。已有项目的普通记忆转为项目共享，未归类的普通记忆归原作者；没有作者凭据映射的旧记录仍可由管理员查看。切换前请复核授权、记忆总数和回收站。每日 SQLite 备份位于 `backups/`，保留最近 14 份 V5 快照。完整 JSON 导出包含历史和回收站，请妥善保管。
+`memory_changes` 按 `project`、`cursor` 分页，每次最多 50 条。`more` 为真时使用响应中的新游标继续。只读身份也可在授权范围内查询。中断太久可重新加载项目上下文。
 
-运行 `.venv/bin/python -m unittest -v test_jobs` 验证自动整理策略、隔离、调度和故障回滚。准备好模型后运行 `.venv/bin/python test_v5.py`。测试使用临时目录、合成数据和随机凭据，覆盖迁移、权限、交接、并发去重、分块和完整 JSON 往返，不要求生产数据库。测试应使用默认 V5_DISTANCE，勿以 -O 禁用断言。
+可在 `project-aliases.json` 中配置项目别名，例如 `{"示例项目":"demo"}`。未指定项目时，分类建议不会把私有记忆自动共享。`V5_DISTANCE` 默认值为 `0.39`，表示向量召回的最大余弦距离。
+
+</details>
+
+<details>
+<summary><strong>站内通知与可选 Webhook</strong> · 变更范围、验签和重试</summary>
+
+项目通知与原写入在同一事务中提交，包含序号、项目、记录编号、变更类型和时间。覆盖新建、更新、置顶、删除、恢复、替代和移出。私有、会话和公共层的正文不会随项目通知发送。关闭超过 30 天的会话元数据及已投递的旧通知会自动清理。
+
+传入 `project` 时，`memory_list`、`memory_context`、`memory_search`、`memory_related`、`memory_write` 和 `memory_handoff` 会附带最近 5 条站内变更。读取权限以当前 `roles.json` 为准。
+
+默认不向外发送。只有服务器属主可在服务目录创建权限为 `0600` 的 `webhooks.json`，内容为 JSON 数组。每项指定一个规范项目名 `project`、受信任的 HTTPS 接收地址 `url`（443 端口） 和独立随机 `secret`（至少 32 个字符）。不使用查询串、跳转或 URL 身份信息。配置变更后重启。每个新订阅从当前序号开始，不回放历史。只发项目变更元数据。
+
+接收端应检查 `X-Memory-Time` 时间戳的新鲜度，使用共享密钥对时间戳、英文句点及原始请求体的拼接字节计算 HMAC-SHA256，常量时间比对 `X-Memory-Signature` 中 `sha256=` 后的十六进制值。以 `events` 数组中的 `seq` 幂等处理，成功后回复 2xx。失败按 15 秒至 1 小时退避，成功才推进持久游标。长期故障会积压事件，请监控磁盘空间。
+
+</details>
+
+### 测试与界面验收
+
+在准备好依赖和模型的开发副本中执行，使用默认 `V5_DISTANCE`，不要用 `-O` 关闭断言。
+
+```bash
+.venv/bin/python -m unittest -v test_jobs test_client
+.venv/bin/python test_v5.py
+```
+
+测试使用合成数据、临时目录和随机凭据，覆盖客户端过滤、自动整理、权限、迁移、HTTP / MCP、分块检索、并发去重、交接、回滚和 JSON 往返。签名重试通过模拟接收端验证。
+
+[设计规范](DESIGN.md) 定义灰阶主题、24 栏布局、间距和断点。[设计 Skill](.agents/skills/hahah-admin-design/SKILL.md) 可通过 `$hahah-admin-design` 调用。下列脚本用于检查设计变量和生成合成数据截图。第二项需要 Node.js、Playwright 和浏览器，这些都只用于开发。
+
+```bash
+python3 .agents/skills/hahah-admin-design/scripts/check_tokens.py admin.html
+node .agents/skills/hahah-admin-design/scripts/review.cjs admin.html work/ui-review
+```
+
+<p align="center"><a href="#deploy">返回部署步骤</a> · <a href="#hooks">配置自动记忆</a> · <a href="#verify">排查入库问题</a></p>
