@@ -1869,6 +1869,23 @@
           setDrawer(false);
         syncPanes();
       });
+      function memoryQuery(offset = page * 12, limit = filter.q ? 100 : 13) {
+        const args = new URLSearchParams({ limit, offset });
+        for (const [k, v] of Object.entries(filter)) if (v) args.set(k, v);
+        if (view === "public") args.set("layer", "public");
+        return api((filter.q ? "search?" : "list?") + args);
+      }
+      function listLabel() {
+        return filter.q ? "相关结果 · " + rows.length + (rows.length === 100 ? "（最多 100 条）" : "") : "最近更新";
+      }
+      function record(r, i) {
+        return `<article data-row="${i}" class="record ${active?.id === r.id ? "active" : ""}"><input type="checkbox" aria-label="选中记忆 ${r.id}" data-check="${r.id}"><div class="grow"><button type="button" class="open" data-act="select" data-v="${i}"><span class="between by"><span class="row">${avatar(r.agent)}<span class="clip">${esc(r.agent)}</span>${label(r)}${r.pinned ? '<span class="pin">' + ico("pin", 14) + "</span>" : ""}</span><time title="${stamp(r.updated_at)}">${ago(r.updated_at)}</time></span><span class="summary">${esc(r.content)}</span></button>${tags(r)}</div></article>`;
+      }
+      function pageLinks(next) {
+        return !filter.q && (page || next)
+          ? `<div class="between foot">${btn("prev", "上一页", "left", "link").replace("<button", page ? "<button" : "<button disabled")}<small>第 ${page + 1} 页</small>${btn("next", "下一页", "right", "link").replace("<button", next ? "<button" : "<button disabled")}</div>`
+          : "";
+      }
       async function refresh(all = false) {
         const n = ++epoch;
         detailEpoch++;
@@ -1888,10 +1905,7 @@
           }
           if (view === "mem" || view === "public") {
             const search = !!filter.q;
-            const args = new URLSearchParams({ limit: search ? 100 : 13, offset: page * 12 });
-            for (let [k, v] of Object.entries(filter)) if (v) args.set(k, v);
-            if (view === "public") args.set("layer", "public");
-            const data = await api((search ? "search?" : "list?") + args);
+            const data = await memoryQuery();
             if (n !== epoch) return;
             const next = !search && data.memories.length > 12;
             if (page && !data.memories.length) {
@@ -1915,9 +1929,9 @@
  ${view === "mem" ? filterSelect("layer", "筛选范围", "boxes", [["", "全部范围"], ...Object.entries(layers)], filter.layer) : ""}
  ${Object.values(filter).some(Boolean) ? btn("clear", "清空筛选", "x", "icon") : ""}</form>
  ${filter.tag ? `<div class="filter-tag">${btn("untag", "# " + filter.tag, "x", "tag")}</div>` : ""}
- <div class="columns"><div class="card list"><div class="between listhead"><label class="row"><input type="checkbox" id="all" aria-label="选择本页" ${!rows.length ? "disabled" : ""}>${search ? "相关结果 · " + rows.length + (rows.length === 100 ? "（最多 100 条）" : "") : "最近更新"}</label><div id="selection"></div></div>
- ${rows.map((r, i) => `<article data-row="${i}" class="record ${active?.id === r.id ? "active" : ""}"><input type="checkbox" aria-label="选中记忆 ${r.id}" data-check="${r.id}"><div class="grow"><button type="button" class="open" data-act="select" data-v="${i}"><span class="between by"><span class="row">${avatar(r.agent)}<span class="clip">${esc(r.agent)}</span>${label(r)}${r.pinned ? '<span class="pin">' + ico("pin", 14) + "</span>" : ""}</span><time title="${stamp(r.updated_at)}">${ago(r.updated_at)}</time></span><span class="summary">${esc(r.content)}</span></button>${tags(r)}</div></article>`).join("") || blank("没有符合条件的记忆", "search")}
- ${!search && (page || next) ? `<div class="between foot">${btn("prev", "上一页", "left", "link").replace("<button", page ? "<button" : "<button disabled")}<small>第 ${page + 1} 页</small>${btn("next", "下一页", "right", "link").replace("<button", next ? "<button" : "<button disabled")}</div>` : ""}</div><section class="card detail" aria-label="记忆详情"></section></div>`;
+ <div class="columns"><div class="card list"><div class="between listhead"><label class="row"><input type="checkbox" id="all" aria-label="选择本页" ${!rows.length ? "disabled" : ""}><span id="listLabel">${listLabel()}</span></label><div id="selection"></div></div>
+ ${rows.map(record).join("") || blank("没有符合条件的记忆", "search")}
+ ${pageLinks(next)}</div><section class="card detail" aria-label="记忆详情"></section></div>`;
             $("#filters").onsubmit = (e) => {
               e.preventDefault();
               applyFilters();
@@ -2436,7 +2450,122 @@
           }
         };
       }
-      function confirmAction(title, message, fn, label = "确认") {
+// 只补齐普通列表缺少的行。重复执行搜索会改变引用次数和排名。
+      async function deleteMemories(selected) {
+        const removed = new Map();
+        let message = "";
+        for (const item of selected) {
+          try {
+            await api("delete", { id: item.id, expected_revision: item.revision });
+            removed.set(item.id, item);
+          } catch (error) {
+            if (!removed.size) throw error;
+            message = `已移入回收站 ${removed.size} 条，其余未删除。${error.message}`;
+            break;
+          }
+        }
+
+        const kept = rows.filter((item) => !removed.has(item.id));
+        let next = Boolean($('.list [data-act="next"]:enabled'));
+        let target = page;
+        const fill = !filter.q && (next || (!kept.length && page));
+        if (fill) {
+          try {
+            // 删空末页时就地回到前一页，其他情况只取缺口和一条翻页探针。
+            if (!next) target--;
+            const offset = target * 12 + kept.length;
+            const result = await memoryQuery(offset, 13 - kept.length);
+            const seen = new Set(kept.map((item) => item.id));
+            const more = result.memories.filter((item) => !removed.has(item.id) && !seen.has(item.id));
+            next = kept.length + more.length > 12;
+            kept.push(...more.slice(0, 12 - kept.length));
+          } catch {
+            target = page;
+            message ||= "已移入回收站，暂时无法补齐本页。";
+          }
+        }
+        return { removed, kept, next, target, message };
+      }
+
+      // 保留筛选框、未删除的行及其勾选状态。只在当前详情失效时切换到邻近记录。
+      function applyDelete({ removed, kept, next, target, message }) {
+        const top = window.scrollY;
+        const list = $(".list");
+        const changed = removed.has(active?.id);
+        const index = rows.findIndex((item) => item.id === active?.id);
+        const before = rows.slice(0, Math.max(0, index)).filter((item) => !removed.has(item.id)).length;
+        const retained = $$(".record").filter((el) => {
+          if (!removed.has(rows[+el.dataset.row].id)) return true;
+          el.remove();
+          return false;
+        });
+        page = target;
+        rows = kept;
+        if (changed) {
+          active = rows[Math.min(before, rows.length - 1)];
+          tab = 0;
+        }
+        retained.forEach((el, i) => {
+          el.dataset.row = i;
+          el.querySelector(".open").dataset.v = i;
+          el.classList.toggle("active", rows[i].id === active?.id);
+        });
+        list.querySelector(".foot")?.remove();
+        for (let i = retained.length; i < rows.length; i++) {
+          list.insertAdjacentHTML("beforeend", record(rows[i], i));
+          list.lastElementChild.querySelector("[data-check]").onchange = batch;
+        }
+        if (!rows.length) list.insertAdjacentHTML("beforeend", blank("没有符合条件的记忆", "search"));
+        list.insertAdjacentHTML("beforeend", pageLinks(next));
+        $("#all").disabled = !rows.length;
+        $("#listLabel").textContent = listLabel();
+        batch();
+        if (changed || tab === 1) detail();
+        back();
+        const focus = changed ? $(".record.active .open") : $("[data-check]:checked");
+        (focus || (rows.length ? $("#all") : $("#q"))).focus({ preventScroll: true });
+        window.scrollTo(0, top);
+        notify(message || `已将 ${removed.size} 条记忆移入回收站`);
+        syncCounts(++epoch, removed);
+      }
+
+      function paintCounts() {
+        const count = $(".title .count");
+        if (count) count.textContent = view === "mem" ? stats.total : stats.public_count;
+        $('nav [data-v="mem"] .num').textContent = stats.total;
+        $('nav [data-v="public"] .num').textContent = stats.public_count;
+        $(".status > span:last-child").textContent = `${stats.vectors} / ${stats.total}`;
+        for (const el of $$(".nav-project")) {
+          const project = projects.find((item) => item.project === el.dataset.v);
+          el.querySelector(".num").textContent = project?.count ?? 0;
+        }
+      }
+
+      // 先反映已确认的删除，再校准向量和项目统计。切换视图或连续删除时忽略旧响应。
+      async function syncCounts(n, removed) {
+        for (const item of removed.values()) {
+          if (stats.vectors === stats.total && stats.total > 0) stats.vectors--;
+          stats.total = Math.max(0, stats.total - 1);
+          if (item.layer === "public") stats.public_count = Math.max(0, stats.public_count - 1);
+          const project = projects.find((p) => p.project === item.project);
+          const agent = agents.find((a) => a.agent === item.agent);
+          if (project?.count) project.count--;
+          if (agent?.count) agent.count--;
+        }
+        paintCounts();
+        try {
+          const [s, p] = await Promise.all([api("stats"), api("projects")]);
+          if (epoch !== n) return;
+          stats = s;
+          agents = s.agents;
+          projects = p.projects;
+          paintCounts();
+        } catch {
+          if (epoch === n && !modal.open) notify($("#toast").textContent + " 统计暂未同步。");
+        }
+      }
+
+      function confirmAction(title, message, fn, label = "确认", onSuccess) {
         popup(
           title,
           `<div class="full">${esc(message)}</div><div class="between">${btn("close", "取消")}<button class="btn primary" id="ok">${esc(label)}</button></div>`,
@@ -2444,15 +2573,21 @@
         $("#ok").onclick = async (e) => {
           const b = e.currentTarget;
           b.disabled = true;
+          const closeButtons = onSuccess ? $$('dialog [data-act="close"]') : [];
+          closeButtons.forEach((el) => (el.disabled = true));
+          if (onSuccess) modal.oncancel = (event) => event.preventDefault();
           try {
-            await fn();
+            const result = await fn();
             modal.close();
+            if (onSuccess) return onSuccess(result);
             back();
             notify("操作已完成");
             await refresh(true);
           } catch (e) {
             notify(e.message);
           } finally {
+            modal.oncancel = null;
+            closeButtons.forEach((el) => (el.disabled = false));
             b.disabled = false;
           }
         };
@@ -2575,17 +2710,9 @@
             confirmAction(
               "移入回收站",
               `确认删除 ${selected.length} 条记忆？之后可以从回收站恢复。`,
-              async () => {
-                let count = 0;
-                for (const x of selected)
-                  try {
-                    await api("delete", { id: x.id, expected_revision: x.revision });
-                    count++;
-                  } catch (e) {
-                    throw Error(`已删除 ${count} 条。${e.message}，请关闭并刷新。`);
-                  }
-              },
+              () => deleteMemories(selected),
               "移入回收站",
+              applyDelete,
             );
             break;
           }

@@ -67,6 +67,7 @@ let rows = Array.from({ length: 13 }, (_, i) => {
   };
 });
 let requests = [];
+let conflictId;
 const fixtures = {
   organization: {
     hooks: {
@@ -145,6 +146,17 @@ const fixtures = {
       if (op === "admin") return route.fulfill({ contentType: "text/html; charset=utf-8", body: admin });
       requests.push(op);
       let result = fixtures[op] || {};
+      if (op === "delete") {
+        const { id, expected_revision } = route.request().postDataJSON();
+        const item = rows.find((row) => row.id === id);
+        if (!item || item.revision !== expected_revision || id === conflictId)
+          return route.fulfill({ status: 409, json: { ok: false, error: "记忆已更新" } });
+        rows = rows.filter((row) => row !== item);
+        fixtures.stats.total--;
+        fixtures.stats.vectors--;
+        if (item.layer === "public") fixtures.stats.public_count--;
+        result = { deleted: 1 };
+      }
       if (["list", "search"].includes(op))
         result = {
           memories: rows
@@ -153,7 +165,7 @@ const fixtures = {
                 ["layer", "project", "agent"].every((k) => !params.get(k) || x[k] === params.get(k)) &&
                 (!params.get("q") || x.content.includes(params.get("q"))),
             )
-            .slice(+params.get("offset")),
+            .slice(+params.get("offset"), +params.get("offset") + Number(params.get("limit") || 100)),
         };
       return route.fulfill({ json: { ok: true, ...result } });
     });
@@ -391,6 +403,42 @@ const fixtures = {
     await setWidth(1200);
     await checkWidth("long desktop");
     rows = originalRows;
+    // 验证删除不清空工作区，保留未删除的行和输入内容，翻页记录按需补齐。
+    await click("refresh");
+    await p.waitForSelector('[data-check="128"]');
+    await p.fill("#q", "未提交的搜索");
+    await click("select", 6);
+    const kept = await p.locator('[data-check="121"]').elementHandle();
+    const toolbar = await p.locator("#filters").elementHandle();
+    const scroll = await p.evaluate(() => scrollY);
+    await click("delete");
+    await p.click("#ok");
+    await p.waitForSelector('[data-check="116"]');
+    assert(await kept.evaluate((el) => el.isConnected));
+    assert(await toolbar.evaluate((el) => el.isConnected));
+    assert.equal(await p.inputValue("#q"), "未提交的搜索");
+    assert.equal(await p.evaluate(() => scrollY), scroll);
+    assert.equal(await p.innerText(".detailhead small"), "#121");
+    assert.equal(await p.locator('[data-check="122"]').count(), 0);
+    // 删除搜索结果不重复计入检索次数。部分失败只移除已成功的记录。
+    await p.fill("#q", "项目");
+    await p.press("#q", "Enter");
+    await p.waitForSelector("#listLabel:text('相关结果')");
+    const searches = requests.filter((op) => op === "search").length;
+    const selected = p.locator("[data-check]");
+    const firstId = await selected.first().getAttribute("data-check");
+    conflictId = Number(await selected.nth(1).getAttribute("data-check"));
+    await selected.first().check();
+    await selected.nth(1).check();
+    await click("batch");
+    await p.click("#ok");
+    await p.waitForSelector("dialog", { state: "hidden" });
+    assert.equal(await p.locator(`[data-check="${firstId}"]`).count(), 0);
+    assert(await p.isChecked(`[data-check="${conflictId}"]`));
+    assert.equal(requests.filter((op) => op === "search").length, searches);
+    assert.equal(await p.inputValue("#q"), "项目");
+    assert((await p.innerText("#toast")).includes("其余未删除"));
+    console.log("inline deletion, pagination, partial failure and search preservation OK");
     assert(!errors.length);
     assert(requests.includes("update") && requests.includes("write") && requests.includes("search"));
     console.log("passed");
