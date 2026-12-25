@@ -1,0 +1,49 @@
+"""客户端与服务端共用的保守摘要规则。只处理完成消息，不读取用户输入或会话文件。"""
+
+import re
+
+MAX_RESULT = 640
+MAX_INPUT = 16384
+MAX_LINES = 4
+SENSITIVE = re.compile(
+    r"密[钥码]|口令|令牌|凭[据证]|私钥|连接串|访问码|验证码|授权码|签名链接|身份证|手机号|"
+    r"password|passwd|secret|token|api[_ -]?key|private.key|bearer|cookie|authorization|"
+    r"access.key|BEGIN .*KEY|ssh-(rsa|ed25519)|[a-z0-9_+=/-]{28,}|"
+    r"\b\d{11,}\b|[\w.+-]+@[\w.-]+\.[\w-]+|(?:\d{1,3}\.){3}\d{1,3}|"
+    r"[\w.-]+\s*[=:]\s*\S{5,}|[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]",
+    re.IGNORECASE,
+)
+RESULT = re.compile(
+    r"已|完成|修复|更新|部署|上线|测试|通过|验证|新增|实现|调整|决定|采用|迁移|升级|合并|"
+    r"待办|待处理|下一步|仍需|未能|阻塞|失败|待验证|"
+    r"\b(fixed|added|implemented|completed|updated|tested|passed|failed|deployed|pending|next steps?)\b",
+    re.IGNORECASE,
+)
+LINK = re.compile(r"!?\[([^\]\n]{0,120})\]\([^)]+\)|(?:https?|file|ssh)://\S+", re.IGNORECASE)
+LOCAL_PATH = re.compile(r"[a-z]:[\\/]|\\\\|(?:^|\s)/(?:[^/\s]+/)+", re.IGNORECASE)
+
+
+def summarize(message: str) -> str:
+    """选取至多四条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
+    if not isinstance(message, str) or len(message) > MAX_INPUT:
+        return ""
+    clean = []
+    fenced = False
+    for raw in message.splitlines():
+        if raw.lstrip().startswith(("```", "~~~")):
+            fenced = not fenced
+            continue
+        if fenced or not raw.strip() or raw.lstrip().startswith((">", "|")):
+            continue
+        if len(raw) > MAX_RESULT * 3:
+            continue
+        line = LINK.sub(r"\1", raw).replace("**", "").strip(" \t*#-•")
+        if SENSITIVE.search(line) or LOCAL_PATH.search(line):
+            continue
+        if not 5 <= len(line) <= MAX_RESULT or "?" in line or "？" in line or "`" in line:
+            continue
+        if RESULT.search(line) and line not in clean:
+            clean.append(line)
+        if len(clean) == MAX_LINES:
+            break
+    return "\n".join(clean)[:MAX_RESULT].strip()

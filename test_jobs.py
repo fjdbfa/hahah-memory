@@ -40,6 +40,7 @@ class OrganizerTest(unittest.TestCase):
         CREATE VIRTUAL TABLE vec_mem USING vec0(embedding float[512] distance_metric=cosine);
         """)
         jobs.initialize(self.c)
+        service.hooks.initialize(self.c)
         self.author = service.Principal("a", {"role": "writer", "projects": ["demo"]})
         self.admin = service.Principal("admin", {"role": "admin"})
 

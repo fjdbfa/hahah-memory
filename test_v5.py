@@ -108,9 +108,9 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert req("stats")["total"] == 92
     req("stats", who="invalid", status=401)
     assert b"V5" in req("admin", who="invalid")
-    assert rpc("initialize")["serverInfo"]["version"] == "5.1.0"
-    assert len(rpc("tools/list")["tools"]) == 12
-    assert len(rpc("tools/list", who="legacy")["tools"]) == 6
+    assert rpc("initialize")["serverInfo"]["version"] == "5.2.0"
+    assert len(rpc("tools/list")["tools"]) == 17
+    assert len(rpc("tools/list", who="legacy")["tools"]) == 7
     for p in ("analytics", "graph", "trash", "consolidation-report", "projects"):
         assert req(p)["ok"]
         if p not in ("projects",):
@@ -207,6 +207,153 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     req("organization-undo", {"batch": batch})
     assert not req("organization")["policy"]["enabled"]
     print("PASS model fallback, reindex, admin API, project summary and undo", flush=True)
+    # 下列标识仅属于隔离测试中的合成宿主事件，测试服务只监听临时回环端口。
+    from unittest.mock import patch
+
+    import memory_hooks as hooks
+
+    project = "demo"
+    session = {"session_id": "fixture-main", "project": project}
+    other = dict(session, session_id="fixture-other")
+    start = tool("session_start", **session)
+    assert start["refreshed"] and all(x["layer"] == "project" for x in start["memories"])
+    assert not tool("session_poll", **session)["refreshed"]
+    tool("session_start", "legacy", 403, **session)
+    tool("session_start", status=403, **dict(session, project="unauthorized"))
+    tool("session_start", status=400, project=project, session_id="")
+    tool("task_complete", status=400, **other, turn_id="fixture-missing", summary="已经完成项目部署")
+    tool("session_start", "writer-b", **other)
+    assert not tool(
+        "task_complete", **session, turn_id="fixture-filter", summary="已更新密码 secret=unsafe"
+    )["saved"]
+    task = dict(session, turn_id="fixture-turn", summary="已完成站内变更验证。\n下一步补充项目测试。")
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda _: tool("task_complete", **task), range(4)))
+    assert sum(r["saved"] for r in results) == 1
+    mid = next(r["id"] for r in results if r["saved"])
+    cursor = start["cursor"]
+    tool("write", project=project, layer="agent", content="仅作者本人可见的通知测试")
+    tool("write", project=project, layer="session", content="临时内容不共享", session_id="fixture-main")
+    events = tool("changes", "writer-b", project=project, cursor=cursor)
+    assert len(events["changes"]) == 1 and events["changes"][0]["mid"] == mid
+    assert set(events["changes"][0]) == {"seq", "project", "mid", "kind", "created"}
+    assert tool("changes", "legacy", project=project, cursor=cursor) == events
+    assert tool("list", "writer-b", project=project)["notifications"][0]["mid"] == mid
+    tool("changes", project="unauthorized", status=403)
+    poll = tool("session_poll", "writer-b", **other)
+    assert poll["refreshed"] and any(x["id"] == mid for x in poll["memories"])
+    assert not tool("session_poll", "writer-b", **other)["refreshed"]
+    assert not tool("session_end", "writer-b", **other)["saved"]
+    assert tool("session_end", **session)["saved"]
+    assert not tool("session_end", **session)["saved"]
+    assert (
+        "会话交接"
+        in tool("list", "writer-b", project=project, tag="auto-session")["memories"][0]["content"]
+    )
+    print(
+        "PASS scoped hooks, filtered summaries, concurrent retries, cross-agent MCP and handoff", flush=True
+    )
+
+    tool("session_start", **other)
+    removed = tool("task_complete", **other, turn_id="fixture-remove", summary="已完成待撤回的临时验证")
+    tool("delete", id=removed["id"])
+    assert not tool("session_end", **other)["saved"]
+    assert tool("changes", project=project, cursor=events["cursor"])["changes"][-1]["kind"] == "deleted"
+    tool("session_start", **other)
+    tool("task_complete", **other, turn_id="fixture-idle", summary="已完成空闲交接测试")
+    with m.closing(m.db()) as c:
+        with c:
+            c.execute("UPDATE hook_session SET touched=0 WHERE closed=0")
+        hooks.sweep(c, m.close_idle, {})
+        assert hooks.status(c, {})["open"] == 0
+    assert "空闲交接" in tool("list", project=project, tag="auto-session")["memories"][0]["content"]
+    tool("session_start", **session)
+    with m.closing(m.db()) as c:
+        before = hooks.latest(c, project)
+        with patch.object(m, "index", side_effect=RuntimeError("fixture")):
+            try:
+                m.dispatch(
+                    m.identity(keys["writer-a"]),
+                    "task_complete",
+                    dict(task, turn_id="fixture-error", summary="已完成事务失败重试测试"),
+                )
+            except RuntimeError:
+                pass
+            else:
+                raise AssertionError("write error should propagate")
+        assert hooks.latest(c, project) == before
+    assert not tool("session_end", **session)["saved"]
+    assert req("organization")["hooks"]["webhooks"] == 0
+    print("PASS deleted sources excluded, idle finish, atomic rollback, hooks status", flush=True)
+
+    # 用客户端真实的入参、返回格式和隔离 HTTP 服务串测，不向生产写入测试记忆。
+    import memory_client
+
+    client_config = {"projects": {str(m.BASE): project}}
+    host = {"cwd": str(m.BASE), "session_id": "fixture-adapter"}
+
+    def local_post(config, op, data):
+        return req(op, data, "writer-a")
+
+    def host_event(event, **kwargs):
+        return memory_client.handle(dict(host, hook_event_name=event, **kwargs), client_config, local_post)
+
+    assert host_event("SessionStart")["hookSpecificOutput"]["hookEventName"] == "SessionStart"
+    assert not host_event("UserPromptSubmit", prompt="私有问题，不可保存")
+    for turn in range(7):
+        tool("write", "writer-b", project=project, content=f"变更翻页测试 {turn}")
+    assert host_event("UserPromptSubmit")["hookSpecificOutput"]
+    assert host_event("UserPromptSubmit")["hookSpecificOutput"]
+    assert not host_event("UserPromptSubmit")
+    host_event(
+        "Stop", turn_id="fixture-http", last_assistant_message="已完成客户端端到端验证。\n已更新密钥"
+    )
+    host_event("SessionEnd")
+    handover = tool("list", "writer-b", project=project, tag="auto-session")["memories"][0]["content"]
+    assert "已完成客户端端到端验证" in handover and "密钥" not in handover
+    print("PASS command adapter through isolated HTTP service and paged change replay", flush=True)
+
+    import hashlib
+    import hmac
+    import secrets
+
+    config = m.BASE / "webhooks.json"
+    secret = secrets.token_hex(24)
+    config.write_text(
+        json.dumps([{"url": "https://example.invalid/events", "project": project, "secret": secret}])
+    )
+    config.chmod(0o600)
+    with m.closing(m.db()) as c:
+        sinks = hooks.configure(c, m.BASE)
+        key, entry = next(iter(sinks.items()))
+        result = tool("write", project=project, content="测试签名与失败重试")
+        sent = []
+
+        def receive(target, data, headers):
+            assert target == entry
+            expected = hmac.new(
+                secret.encode(), headers["X-Memory-Time"].encode() + b"." + data, hashlib.sha256
+            ).hexdigest()
+            assert headers["X-Memory-Signature"] == "sha256=" + expected
+            events = json.loads(data)["events"]
+            assert (
+                len(events) == 1
+                and events[0]["mid"] == result["memory"]["id"]
+                and "content" not in events[0]
+            )
+            sent.append(data)
+            return len(sent) > 1
+
+        hooks.deliver(c, key, entry, receive)
+        assert hooks.status(c, sinks)["retrying"] == 1
+        hooks.deliver(c, key, entry, receive)
+        assert len(sent) == 1
+        with c:
+            c.execute("UPDATE hook_sink SET due=0")
+        hooks.deliver(c, key, entry, receive)
+        hooks.deliver(c, key, entry, receive)
+        assert len(sent) == 2 and sent[0] == sent[1] and hooks.status(c, sinks)["retrying"] == 0
+    print("PASS signed local receiver simulation, retry/backoff and checkpoint", flush=True)
     s.shutdown()
     s.server_close()
     print("ALL OK free bytes", shutil.disk_usage(stage.base).free, flush=True)

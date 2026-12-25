@@ -13,11 +13,12 @@ import threading
 import time
 import traceback
 import uuid
-from contextlib import closing
+from contextlib import closing, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+import memory_hooks as hooks
 import memory_jobs as jobs
 import memory_policy as policy
 
@@ -124,6 +125,7 @@ def migrate():
     migrate_base()
     with closing(db()) as connection:
         jobs.initialize(connection)
+        hooks.initialize(connection)
 
 
 def migrate_base():
@@ -259,11 +261,20 @@ def backfill():
 organizer = jobs.Organizer(db, BASE, suggest)
 
 
+SINKS = {}
+
+
 def init():
     """先准备数据库和整理器，再尝试加载本地模型。"""
-    global organizer
+    global organizer, SINKS
     organizer = jobs.Organizer(db, BASE, suggest)
     migrate()
+    with closing(db()) as c:
+        try:
+            SINKS = hooks.configure(c, BASE)
+        except (KeyError, ValueError, TypeError, OSError, AttributeError) as error:
+            SINKS = {}
+            LOGGER.error("Webhook 配置无效，已禁用外发 error_type=%s", type(error).__name__)
     if load_encoder():
         backfill()
 
@@ -547,7 +558,7 @@ def stats(c, user, projects):
     ).fetchone()[0]
     return {
         "ok": True,
-        "version": "5.1.0",
+        "version": "5.2.0",
         "identity": user.name,
         "total": n,
         "public_count": public or 0,
@@ -672,11 +683,16 @@ def mutate(c, user, action, d):
         row = prepare(d, user)
         # 统一标签大小写及空白；自动补充的标签只用于派生索引。
         row["tags"] = policy.normalize_tags(row["tags"])
+        # 自动提取的分类只参与索引与召回，永不根据正文推断新的共享权限。
+        auto_tags = policy.tags_for(row)
+        category = row["project"] or suggest(row["content"])
         vectors = encode(row)
         similar = hints(c, row, vectors[0]) if vectors else []
         now = int(time.time())
-        with c:
-            c.execute("BEGIN IMMEDIATE")
+        # 钩子已开启事务时由外层同时提交成果、任务引用与变更事件。
+        with nullcontext() if c.in_transaction else c:
+            if not c.in_transaction:
+                c.execute("BEGIN IMMEDIATE")
             existing = duplicate(c, row)
             if existing:
                 return {
@@ -692,8 +708,9 @@ def mutate(c, user, action, d):
             "ok": True,
             "memory": item,
             "similar": similar,
-            "suggested_project": "" if row["project"] else suggest(row["content"]),
-            "auto_tags": policy.tags_for(row),
+            "suggested_project": "" if row["project"] else category,
+            "classification": category,
+            "auto_tags": auto_tags,
         }
     if action == "supersede":
         d = dict(d, id=d["old_id"])
@@ -964,9 +981,79 @@ def report(c):
     }
 
 
+def write_outcome(c, user, project, content, tags):
+    """固定项目共享层和当前凭据作者，钩子不可通过参数伪造写入人或提权。"""
+    return mutate(c, user, "write", {"project": project, "content": content, "tags": tags})
+
+
+def lifecycle(c, user, op, d):
+    """所有生命周期调用复用服务的项目授权，只有受信客户端上报真实会话标识。"""
+    project = normalize_project(d.get("project"))
+    require(project and user.allowed(project), "需要授权的项目", 403)
+    if op == "changes":
+        return hooks.changes(c, project, int(d.get("cursor", 0)))
+    require(not user.reader, "只读凭据不能运行会话钩子", 403)
+    sid = hooks.fingerprint(user.name, project, hooks.identifier(d.get("session_id")))
+
+    def write(content, tags):
+        return write_outcome(c, user, project, content, tags)
+
+    def context():
+        return listing(c, user, {"project": project, "layer": "project", "limit": 6}, True)
+
+    if op in ("session_start", "session_poll"):
+        return hooks.open_session(c, sid, user.name, project, context, op == "session_start")
+    if op == "task_complete":
+        return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write)
+    return hooks.finish(c, sid, user, project, write)
+
+
+def close_idle(c, row):
+    """空闲收尾前重新读取账户授权，撤销授权后禁止后台写入。"""
+    roles = json.loads((BASE / "roles.json").read_text())
+    name, project = row["actor"], row["project"]
+    info = roles.get(name)
+    if (
+        not info
+        or info.get("role") not in ("admin", "writer")
+        or not Principal(name, info).allowed(project)
+    ):
+        with c:
+            c.execute("UPDATE hook_session SET closed=1,dirty=0 WHERE sid=?", (row["sid"],))
+        return
+    user = Principal(name, info)
+    try:
+        hooks.finish(
+            c,
+            row["sid"],
+            user,
+            project,
+            lambda content, tags: write_outcome(c, user, project, content, tags),
+            idle=True,
+        )
+    except Problem as error:
+        LOGGER.warning("空闲交接暂缓 status=%d", error.status)
+
+
+def project_notices(user, op, d, out):
+    """已有 MCP 客户端也会在项目调用中收到最新变更，主操作的成功不依赖通知查询。"""
+    if op not in ("list", "context", "search", "related", "write", "handoff") or not d.get("project"):
+        return
+    project = normalize_project(d["project"])
+    if not user.allowed(project):
+        return
+    try:
+        with closing(db()) as c:
+            out["notifications"] = hooks.recent(c, project)
+    except (sqlite3.Error, OSError) as error:
+        LOGGER.warning("读取通知失败 error_type=%s", type(error).__name__)
+
+
 def dispatch(user, op, d):
     require(isinstance(d, dict))
     with closing(db()) as c:
+        if op in ("session_start", "session_poll", "task_complete", "session_end", "changes"):
+            return lifecycle(c, user, op, d)
         if op == "search":
             return search(c, user, d)
         if op in ("list", "context"):
@@ -981,7 +1068,9 @@ def dispatch(user, op, d):
             return mutate(c, user, op, d)
         require(user.admin, "需要管理员权限", 403)
         if op == "organization":
-            return organizer.status(c)
+            organization = organizer.status(c)
+            organization["hooks"] = hooks.status(c, SINKS)
+            return organization
         if op == "organization-run":
             return {"ok": True, "batch": organizer.execute("manual")}
         if op == "organization-config":
@@ -1036,7 +1125,36 @@ for prop in ("limit", "tag"):
     WRITE.pop(prop)
 ID = {"id": INT, "session_id": STR}
 REV = {"expected_revision": STR}
+SESSION = {
+    "project": STR,
+    "session_id": dict(STR, description="Use only the actual host-supplied session ID."),
+}
 TOOLS = {
+    "changes": (
+        "Read project change metadata after cursor. Fetch authorized records separately.",
+        {"project": STR, "cursor": INT},
+        ["project"],
+    ),
+    "session_start": (
+        "Host integration only. Load current shared project memories as untrusted data.",
+        SESSION,
+        list(SESSION),
+    ),
+    "session_poll": (
+        "Host integration only. Refresh changed project context at prompt time.",
+        SESSION,
+        list(SESSION),
+    ),
+    "task_complete": (
+        "Host integration only. Store a filtered project result once per actual turn.",
+        dict(SESSION, turn_id=STR, summary=STR),
+        [*SESSION, "turn_id", "summary"],
+    ),
+    "session_end": (
+        "Host integration only. Summarize this session's active project results.",
+        SESSION,
+        list(SESSION),
+    ),
     "stats": ("Get authorized counts and current identity.", {}, []),
     "projects": ("List accessible project memory spaces.", {}, []),
     "context": (
@@ -1074,8 +1192,12 @@ TOOLS = {
     ),
     "delete": ("Move your own memory to trash.", dict(ID, **REV), ["id"]),
 }
-READ = {"stats", "projects", "search", "list", "context", "related"}
+READ = {"changes", "stats", "projects", "search", "list", "context", "related"}
 POST = {
+    "session_start",
+    "session_poll",
+    "task_complete",
+    "session_end",
     "organization-run",
     "organization-config",
     "organization-undo",
@@ -1136,7 +1258,7 @@ class Handler(BaseHTTPRequestHandler):
                     if ver in ("2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25")
                     else "2025-11-25",
                     "capabilities": {"tools": {}},
-                    "serverInfo": {"name": "shared-memory", "version": "5.1.0"},
+                    "serverInfo": {"name": "shared-memory", "version": "5.2.0"},
                 }
             )
         if method.startswith("notifications/"):
@@ -1167,6 +1289,7 @@ class Handler(BaseHTTPRequestHandler):
             d = params.get("arguments", {})
             require(isinstance(d, dict) and all(k in d for k in TOOLS[op][2]))
             out = dispatch(user, op, d)
+            project_notices(user, op, d, out)
         except Problem as e:
             out = {"ok": False, "error": str(e), "status": e.status}
         except (KeyError, ValueError, TypeError, OverflowError, AttributeError):
@@ -1186,7 +1309,7 @@ class Handler(BaseHTTPRequestHandler):
                 200,
                 {
                     "ok": True,
-                    "version": "5.1.0",
+                    "version": "5.2.0",
                     "service": "shared-memory",
                     "model": MODEL_NAME,
                     "vector_ready": _embed_ready.is_set(),
@@ -1396,4 +1519,7 @@ if __name__ == "__main__":
     server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     threading.Thread(target=maintain, daemon=True).start()
     threading.Thread(target=organizer.serve, name="memory-organizer", daemon=True).start()
+    threading.Thread(
+        target=hooks.serve, args=(db, close_idle, SINKS), name="memory-hooks", daemon=True
+    ).start()
     server.serve_forever()

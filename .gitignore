@@ -31,3 +31,9 @@ pre-v51/
 ui-backups/
 *.v51-next
 *.v50-fallback
+pre-v52/
+*.v52-next
+*.v51-fallback
+webhooks.json
+client.local.json
+hooks.json

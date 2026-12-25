@@ -1088,7 +1088,7 @@
         n
           ? `<svg width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.75"><path d="${icons[n]}"/></svg>`
           : "";
-      const logo = `<div class="brand row"><svg width="32" height="34" viewBox="0 0 32 34" aria-hidden="true"><path d="M1 24l15-8 15 8-15 8Z" fill="#a49afa"/><path d="M1 17l15-8 15 8-15 8Z" fill="#8066fc"/><path d="M1 10l15-8 15 8-15 8Z" fill="#5840e1"/><path d="M10 10l6-3 6 3-6 3Z" fill="white"/></svg><span>Hahah <em>Memory</em></span><small>V5.1</small></div>`;
+      const logo = `<div class="brand row"><svg width="32" height="34" viewBox="0 0 32 34" aria-hidden="true"><path d="M1 24l15-8 15 8-15 8Z" fill="#a49afa"/><path d="M1 17l15-8 15 8-15 8Z" fill="#8066fc"/><path d="M1 10l15-8 15 8-15 8Z" fill="#5840e1"/><path d="M10 10l6-3 6 3-6 3Z" fill="white"/></svg><span>Hahah <em>Memory</em></span><small>V5.2</small></div>`;
       const btn = (a, label, icon = "", cls = "btn", value = "") =>
         `<button type="button" data-act="${a}" data-v="${esc(value)}" class="${cls}" title="${esc(label)}" aria-label="${esc(label)}">${ico(icon)}${cls.split(" ").includes("icon") ? "" : esc(label)}</button>`;
       const hues = ["#7964ef", "#24ae99", "#e9a03c", "#5593e7", "#da7397", "#9671d1", "#e88459", "#73a53d"];
@@ -1461,6 +1461,26 @@
       }
 
       let current, config, graphData, graphFocus;
+      function hooksPanel(h) {
+        if (!h) return "";
+        const names = {
+          created: "新增",
+          updated: "更新",
+          pin_changed: "调整置顶",
+          deleted: "移入回收站",
+          restored: "恢复",
+          superseded: "替代",
+          removed: "移出项目",
+        };
+        return `<div class="card pad" id="hookStatus">
+ <div class="between wrap"><h2>自动钩子</h2><span class="tag">站内通知已开启</span></div>
+ <p class="muted">已接入的客户端在会话开始时加载记忆，完成任务后保存成果。会话结束或空闲 30 分钟后自动交接。</p>
+ <div class="wrap"><span class="tag">进行中 ${h.open} 个会话</span><span class="tag">保留 ${h.tasks} 个任务</span><span class="tag">${h.events} 条变更</span>
+ <span class="tag">Webhook ${h.webhooks ? h.webhooks + " 个订阅 · " + h.retrying + " 个重试中" : "未配置"}</span></div>
+ <hr>${h.recent.length ? h.recent.map((e) => `<div class="between wrap"><span>${esc(e.project)} · ${names[e.kind] || "变更"} #${e.mid}</span><small>${stamp(e.created)}</small></div>`).join("") : '<span class="muted">升级后的项目变更会显示在这里</span>'}
+ </div>`;
+      }
+
       function organizationPanel(d) {
         const stateNames = {
           active: "正常",
@@ -1496,6 +1516,7 @@
    ["已归并", count("merged")],
    ["已归档", count("cold") + count("expired") + count("replaced")],
  ])}
+ ${hooksPanel(d.hooks)}
  <div class="card pad"><h2>项目摘要</h2><p class="muted">从有效的项目共享记忆中抽取代表片段。点击项目可查看原始记录。</p><hr>
  ${
    Object.entries(
