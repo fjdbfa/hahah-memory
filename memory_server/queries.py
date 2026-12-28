@@ -112,7 +112,7 @@ def _score(row, keyword_ranks, vector_ranks, project):
     return item
 
 
-def search(c, user, d, encoder, max_distance):
+def search(c, user, d, encoder, max_distance, *, track_access=True):
     """在授权范围内合并关键词和向量候选，仅记录最终展示的访问。"""
     q = d.get("q", "").strip()
     require(0 < len(q) <= 2000, "请提供查询内容，浏览记忆请用 memory_list")
@@ -141,7 +141,8 @@ def search(c, user, d, encoder, max_distance):
     public = [x for x in scored if x["layer"] == "public"]
     cap = limit if d.get("layer") == "public" else 2
     out = bounded(normal + public[:cap], limit, budget)
-    if out:
+    # 管理页自动同步不计作用户主动搜索，避免虚增引用和整理价值分。
+    if out and track_access:
         with c:
             jobs.record_access(c, user.name, out)
             c.executemany(
@@ -150,7 +151,12 @@ def search(c, user, d, encoder, max_distance):
             )
     # 受预算或标签约束的旧调用保持原样，普通检索附带至多三份文件证据。
     evidence = []
-    if not budget and not d.get("tag") and d.get("layer") in (None, "", "agent", "project"):
+    if (
+        track_access
+        and not budget
+        and not d.get("tag")
+        and d.get("layer") in (None, "", "agent", "project")
+    ):
         evidence = files.search(c, user, dict(d, limit=min(3, limit), offset=0), encoder, query_vectors)[
             "files"
         ]

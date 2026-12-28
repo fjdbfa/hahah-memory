@@ -434,7 +434,7 @@
         margin: var(--space-06) var(--space-04) var(--space-03);
         font-weight: var(--weight-medium);
       }
-      .section:first-child {
+      nav > .section:first-child {
         margin-top: var(--space-05);
       }
       nav button {
@@ -1773,20 +1773,22 @@
         $("#toast").hidden = false;
         notifyTimer = setTimeout(() => ($("#toast").hidden = true), 3600);
       }
-      async function api(path, data, token = key, blob = false) {
+      async function api(path, data, token = key, blob = false, signal) {
         const start = session;
         const res = await fetch("/memory/" + path, {
           method: data ? "POST" : "GET",
           headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
           body: data ? JSON.stringify(data) : undefined,
+          signal,
           cache: "no-store",
           redirect: "error",
         });
         if (start !== session) throw Error("连接已切换");
-        if (res.status === 401) throw Error("密钥无效，请检查管理员密钥");
+        if (res.status === 401) throw Object.assign(Error("密钥无效，请检查管理员密钥"), { status: 401 });
         if (res.ok && blob) return res.blob();
         const obj = await res.json().catch(() => ({ ok: false, error: "无法读取服务响应，请检查网络" }));
-        if (!res.ok || obj.ok === false) throw Error(obj.error || "请求失败");
+        if (!res.ok || obj.ok === false)
+          throw Object.assign(Error(obj.error || "请求失败"), { status: res.status });
         return obj;
       }
 
@@ -1824,11 +1826,22 @@
           $("#login").innerHTML = "";
           $("#shell").hidden = false;
           await refresh(true);
+          if (s.live) void followChanges(s.live);
         } catch (e) {
           $("#authError").textContent = e.message;
           submit.disabled = false;
           sessionStorage.removeItem("memkeyV5");
         }
+      }
+      function projectLinks() {
+        return `${projects.length ? '<div class="section">最近项目</div>' : ""}
+ ${projects
+   .slice(0, 5)
+   .map(
+     (p, i) =>
+       `<button class="nav-project ${filter.project === p.project ? "active" : ""}" data-act="project" data-v="${esc(p.project)}">${ico("folder", 16)}<span class="clip">${esc(p.project)}</span><span class="num">${p.count}</span></button>`,
+   )
+   .join("")}`;
       }
       function nav() {
         let navBtn = (k) =>
@@ -1836,19 +1849,13 @@
         $("aside").innerHTML =
           `${logo}${btn("nav", "收起导航", "x", "icon nav-close")}<nav aria-label="主导航"><div class="section">记忆库</div>${["mem", "files", "public", "projects", "agents"].map(navBtn).join("")}
  <div class="section">分析与整理</div>${["organization", "graph", "analytics", "report"].map(navBtn).join("")}
- ${projects.length ? '<div class="section">最近项目</div>' : ""}
- ${projects
-   .slice(0, 5)
-   .map(
-     (p, i) =>
-       `<button class="nav-project ${filter.project === p.project ? "active" : ""}" data-act="project" data-v="${esc(p.project)}">${ico("folder", 16)}<span class="clip">${esc(p.project)}</span><span class="num">${p.count}</span></button>`,
-   )
-   .join("")}
+ <div id="recentProjects">${projectLinks()}</div>
  <div class="section">管理</div>${navBtn("trash")}${navBtn("guide")}</nav>
  <div class="profile row"><span class="avatar">A</span><div class="grow"><h3>管理员</h3><small>Hahah · V5.3</small></div>${btn("logout", "断开连接", "out", "icon")}</div>`;
         const dark = document.documentElement.classList.contains("dark");
         $("header").innerHTML =
           `<div class="row crumb">${btn("nav", "导航菜单", "menu", "icon mobile")}<span class="muted optional row">${ico("panel", 16)} 工作台</span><span class="optional">${ico("right", 14)}</span><span class="crumb-view">${views[view][0]}</span></div><div class="row"><span class="status" role="status"><span class="beats">${ico("activity")}</span>${stats.vector_ready ? "向量就绪" : "索引加载中"} <span>${stats.vectors} / ${stats.total}</span></span><i class="split"></i>${btn("refresh", "刷新", "refresh", "icon")}${btn("theme", dark ? "浅色模式" : "深色模式", dark ? "sun" : "moon", "icon")}</div>`;
+        if (liveStatus) syncStatus(liveStatus);
         $("nav button.active")?.setAttribute("aria-current", "page");
         $(".mobile").setAttribute("aria-controls", "rail");
         $(".mobile").setAttribute("aria-expanded", String(document.body.classList.contains("showNav")));
@@ -1966,8 +1973,254 @@
           setDrawer(false);
         syncPanes();
       });
-      function memoryQuery(offset = page * 12, limit = filter.q ? 100 : 13) {
+      // 管理员专用长轮询。仅收到随机版本标记，正文始终按当前授权、视图及筛选重取。
+      let liveRequest = null;
+      let refreshing = 0;
+      let liveStatus = "";
+      const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+      function syncStatus(value) {
+        liveStatus = value;
+        const button = $('header [data-act="refresh"]');
+        if (button) button.title = "刷新 · " + value;
+      }
+      function stopWaiting() {
+        liveRequest?.abort();
+      }
+      window.addEventListener("pagehide", stopWaiting);
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden) stopWaiting();
+      });
+      window.addEventListener("online", stopWaiting);
+
+      async function waitForLive(cursor) {
+        const controller = new AbortController();
+        liveRequest = controller;
+        const timer = setTimeout(() => controller.abort(), 30000);
+        try {
+          const reply = await api("live?" + new URLSearchParams(cursor), null, key, false, controller.signal);
+          if (!reply.live?.memory || !reply.live?.files) throw Error("实时响应无效");
+          return reply.live;
+        } finally {
+          clearTimeout(timer);
+          liveRequest = null;
+        }
+      }
+      async function followChanges(cursor) {
+        const connected = session;
+        let failures = 0;
+        let next = null;
+        let lastSync = 0;
+        while (key && session === connected) {
+          try {
+            // 页面回到前台或服务重启后，继续比较上一次已渲染的标记，避免漏掉断线期间的变化。
+            if (document.hidden) {
+              await new Promise((resolve) =>
+                document.addEventListener("visibilitychange", resolve, { once: true }),
+              );
+              continue;
+            }
+            if (!next) next = await waitForLive(cursor);
+            if (!key || session !== connected) return;
+            syncStatus("实时同步已连接");
+            if (next.memory !== cursor.memory || next.files !== cursor.files) {
+              // 密集写入时合并信号，避免重复触发统计、项目和检索请求。
+              await delay(Math.max(180, 1000 - (performance.now() - lastSync)));
+              if (refreshing || modal.open || document.hidden) continue;
+              if (!(await reconcileLive(next.memory !== cursor.memory, next.files !== cursor.files)))
+                continue;
+              lastSync = performance.now();
+            }
+            cursor = next;
+            next = null;
+            failures = 0;
+          } catch (error) {
+            if (!key || session !== connected) return;
+            if (error.status === 401 || error.status === 403) {
+              syncStatus("登录已失效");
+              if (!modal.open) notify("实时同步已停止，请重新登录");
+              return;
+            }
+            if (error.name === "AbortError") {
+              await delay(200);
+              continue;
+            }
+            syncStatus("正在重新连接");
+            // 代理提前关闭长请求时，用统计接口的版本校验补偿，避免一直看不到新记录。
+            await delay(Math.min(15000, 1000 * 2 ** Math.min(failures++, 4)));
+            if (key && session === connected && !document.hidden) {
+              const status = await api("stats").catch(() => null);
+              if (status?.live) next = status.live;
+            }
+          }
+        }
+      }
+
+      function updateChoices(selector, items) {
+        const field = $(selector);
+        if (!field || document.activeElement === field) return;
+        const value = field.value;
+        const all = [...new Set([...items, value].filter(Boolean))];
+        if (
+          all.join("\n") ===
+          [...field.options]
+            .slice(1)
+            .map((o) => o.value)
+            .join("\n")
+        )
+          return;
+        field.replaceChildren(field.options[0], ...all.map((item) => new Option(item, item)));
+        field.value = value;
+      }
+
+      // 保留筛选框、未提交的文字、焦点和详情面板。按 ID 复用未变更的行。
+      function patchRecords(incoming, more, isFile) {
+        const list = $(".list");
+        const id = (item) => (isFile ? item?.file_id : item?.id);
+        const previous = active;
+        const old = new Map(
+          $$(".record").map((el) => [id(rows[+el.dataset.row]), { el, item: rows[+el.dataset.row] }]),
+        );
+        const target = document.activeElement;
+        const focusId = id(rows[+target.closest(".record")?.dataset.row]);
+        const anchor =
+          window.scrollY > 0 &&
+          [...old.values()].find(
+            ({ el }) =>
+              el.getBoundingClientRect().bottom > 0 &&
+              incoming.some((item) => id(item) === id(rows[+el.dataset.row])),
+          );
+        const top = anchor && anchor.el.getBoundingClientRect().top;
+        const selected = incoming.find((item) => id(item) === id(previous));
+        active = selected || incoming[0];
+        rows = incoming;
+        const updateDetail = !selected || previous?.revision !== active?.revision;
+        const keep = new Set(rows.map(id));
+        for (const [key, { el }] of old) if (!keep.has(key)) el.remove();
+        list.querySelector(".empty")?.remove();
+        list.querySelector(".foot")?.remove();
+        let after = list.querySelector(".listhead");
+        rows.forEach((item, i) => {
+          const saved = old.get(id(item));
+          let el = saved?.el;
+          if (
+            !el ||
+            saved.item.revision !== item.revision ||
+            (isFile && (saved.item.position !== item.position || saved.item.indexed !== item.indexed))
+          ) {
+            el?.remove();
+            after.insertAdjacentHTML("afterend", isFile ? fileRecord(item, i) : record(item, i));
+            el = after.nextElementSibling;
+            if (!isFile) {
+              const box = el.querySelector("[data-check]");
+              box.checked = checked.has(item.id) && saved?.item.revision === item.revision;
+              box.onchange = batch;
+            }
+          } else if (after.nextElementSibling !== el) after.after(el);
+          el.dataset.row = i;
+          el.querySelector(".open").dataset.v = i;
+          el.classList.toggle("active", id(item) === id(active));
+          after = el;
+        });
+        if (!rows.length) list.insertAdjacentHTML("beforeend", blank("没有符合条件的记忆", "search"));
+        list.insertAdjacentHTML("beforeend", pageLinks(more));
+        if (!isFile) {
+          $("#all").disabled = !rows.length;
+          $("#listLabel").textContent = listLabel();
+          batch();
+        }
+        if (updateDetail) {
+          if (isFile) openFile(active, false);
+          else {
+            tab = 0;
+            detail();
+          }
+        }
+        syncPanes();
+        if (!target.isConnected || document.activeElement !== target) {
+          const index = rows.findIndex((item) => id(item) === focusId);
+          const replacement =
+            index >= 0
+              ? $(`.record[data-row="${index}"] ${target.matches("[data-check]") ? "[data-check]" : ".open"}`)
+              : null;
+          (replacement || $(".detail.show .back") || $(".record.active .open") || $("#q"))?.focus({
+            preventScroll: true,
+          });
+        }
+        if (anchor && anchor.el.isConnected) window.scrollBy(0, anchor.el.getBoundingClientRect().top - top);
+      }
+
+      async function reconcileLive(memoriesChanged, filesChanged) {
+        const n = epoch;
+        const memoryView = view === "mem" || view === "public";
+        const filesView = view === "files";
+        const [counts, spaces, data] = await Promise.all([
+          memoriesChanged ? api("stats") : null,
+          memoriesChanged ? api("projects") : null,
+          memoryView && memoriesChanged
+            ? memoryQuery(undefined, filter.q ? 100 : 25, true)
+            : filesView && filesChanged
+              ? fileQuery(25)
+              : null,
+        ]);
+        if (!key || epoch !== n || modal.open || refreshing || document.hidden) return false;
+        if (counts) {
+          stats = counts;
+          projects = spaces.projects;
+          agents = stats.agents;
+          paintCounts();
+          if (view === "projects" || view === "agents") other({});
+          updateChoices(
+            "#agent",
+            agents.map((item) => item.agent),
+          );
+          if (memoryView)
+            updateChoices(
+              "#project",
+              projects.map((item) => item.project),
+            );
+        }
+        if (!data) return true;
+        // 页尾记录被挤出时，只从仍有权限的最新响应中临时保留选中行，不复活被删除的旧内容。
+        const fresh = memoryView ? data.memories : data.files;
+        const size = memoryView && filter.q ? 100 : 12;
+        const incoming = fresh.slice(0, size);
+        for (const item of fresh.slice(size)) {
+          if (memoryView ? checked.has(item.id) || active?.id === item.id : active?.file_id === item.file_id)
+            incoming.push(item);
+        }
+        if (page && !incoming.length) {
+          page--;
+          await refresh();
+          return epoch === n;
+        }
+        if (memoryView) {
+          if (!$(".list")) {
+            await refresh(true);
+            return false;
+          }
+          patchRecords(incoming, !filter.q && data.memories.length > 12, false);
+        } else {
+          if (!incoming.length || !$(".list")) {
+            const form = $("#filters");
+            const focused = document.activeElement;
+            await fileLibrary(n, $("#body"), data);
+            if (n === epoch && form) {
+              $("#filters")?.replaceWith(form);
+              if (form.contains(focused)) focused.focus({ preventScroll: true });
+            }
+            return n === epoch;
+          }
+          $(".title .count").textContent = data.total;
+          updateChoices("#project", [...projects.map((p) => p.project), ...incoming.map((f) => f.project)]);
+          patchRecords(incoming, (page + 1) * 12 < data.total, true);
+        }
+        return true;
+      }
+
+      function memoryQuery(offset = page * 12, limit = filter.q ? 100 : 13, silent = false) {
         const args = new URLSearchParams({ limit, offset });
+        if (silent && filter.q) args.set("live", "1");
         for (const [k, v] of Object.entries(filter)) if (v) args.set(k, v);
         if (view === "public") args.set("layer", "public");
         return api((filter.q ? "search?" : "list?") + args);
@@ -1986,6 +2239,14 @@
           : "";
       }
       async function refresh(all = false) {
+        refreshing++;
+        try {
+          return await renderView(all);
+        } finally {
+          refreshing--;
+        }
+      }
+      async function renderView(all) {
         const n = ++epoch;
         detailEpoch++;
         checked.clear();
@@ -2573,7 +2834,7 @@
         const kept = rows.filter((item) => !removed.has(item.id));
         let next = Boolean($('.list [data-act="next"]:enabled'));
         let target = page;
-        const fill = !filter.q && (next || (!kept.length && page));
+        const fill = !filter.q && kept.length < 12 && (next || (!kept.length && page));
         if (fill) {
           try {
             // 删空末页时就地回到前一页，其他情况只取缺口和一条翻页探针。
@@ -2636,10 +2897,13 @@
 
       function paintCounts() {
         const count = $(".title .count");
-        if (count) count.textContent = view === "mem" ? stats.total : stats.public_count;
+        if (count && (view === "mem" || view === "public"))
+          count.textContent = view === "mem" ? stats.total : stats.public_count;
         $('nav [data-v="mem"] .num').textContent = stats.total;
         $('nav [data-v="public"] .num').textContent = stats.public_count;
         $(".status > span:last-child").textContent = `${stats.vectors} / ${stats.total}`;
+        const recent = $("#recentProjects");
+        if (!recent.contains(document.activeElement)) recent.innerHTML = projectLinks();
         for (const el of $$(".nav-project")) {
           const project = projects.find((item) => item.project === el.dataset.v);
           el.querySelector(".num").textContent = project?.count ?? 0;
@@ -2737,10 +3001,13 @@
           <span class="file-source">${esc(source.join(" · "))}${f.blocked ? " · 限私有" : ""}${f.indexed ? "" : " · 待补向量"}</span>
           </button></article>`;
       }
-      async function fileLibrary(n, el) {
-        const args = new URLSearchParams({ limit: 12, offset: page * 12 });
+      function fileQuery(limit = 12) {
+        const args = new URLSearchParams({ limit, offset: page * 12 });
         for (const [k, value] of Object.entries(filter)) if (value) args.set(k, value);
-        const result = await api((filter.q ? "file_search?" : "file_list?") + args);
+        return api((filter.q ? "file_search?" : "file_list?") + args);
+      }
+      async function fileLibrary(n, el, loaded) {
+        const result = loaded || (await fileQuery());
         if (n !== epoch) return;
         if (page && !result.files.length) {
           page--;
@@ -3038,6 +3305,7 @@
             nav();
             break;
           case "logout":
+            stopWaiting();
             sessionStorage.removeItem("memkeyV5");
             key = "";
             session++;

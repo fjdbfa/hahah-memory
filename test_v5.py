@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -109,10 +110,19 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert req("stats")["total"] == 92
     req("stats", who="invalid", status=401)
     assert b"V5" in req("admin", who="invalid")
-    assert rpc("initialize")["serverInfo"]["version"] == "5.3.0"
+    assert rpc("initialize")["serverInfo"]["version"] == "5.3.1"
     assert len(rpc("tools/list")["tools"]) == 23
     assert len(rpc("tools/list", who="legacy")["tools"]) == 10
+    # 实际回环 HTTP 长轮询，仅使用此脚本临时身份和合成记录。
+    req("live", who="writer-a", status=403)
+    req("live", who="invalid", status=401)
+    req("live", {}, status=405)
+    assert "live" not in req("stats", who="legacy")
+    initial = req("stats")["live"]
+    assert set(initial) == {"memory", "files"}
+
     test_files.integration(tool, req)
+    assert req("stats")["live"]["files"] != initial["files"]
     for p in ("analytics", "graph", "trash", "consolidation-report", "projects"):
         assert req(p)["ok"]
         if p not in ("projects",):
@@ -234,10 +244,12 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert not tool(
         "task_complete", **session, turn_id="fixture-filter", summary="已更新密码 secret=unsafe"
     )["saved"]
+    marker = req("stats")["live"]
     task = dict(session, turn_id="fixture-turn", summary="已完成站内变更验证。\n下一步补充项目测试。")
     with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(lambda _: tool("task_complete", **task), range(4)))
     assert sum(r["saved"] for r in results) == 1
+    assert req("stats")["live"]["memory"] != marker["memory"]
     mid = next(r["id"] for r in results if r["saved"])
     cursor = start["cursor"]
     tool("write", project=project, layer="agent", content="仅作者本人可见的通知测试")
@@ -252,7 +264,9 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert poll["refreshed"] and any(x["id"] == mid for x in poll["memories"])
     assert not tool("session_poll", "writer-b", **other)["refreshed"]
     assert not tool("session_end", "writer-b", **other)["saved"]
+    marker = req("stats")["live"]
     assert tool("session_end", **session)["saved"]
+    assert req("stats")["live"]["memory"] != marker["memory"]
     assert not tool("session_end", **session)["saved"]
     assert (
         "会话交接"
@@ -362,6 +376,26 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
         hooks.deliver(c, key, entry, receive)
         assert len(sent) == 2 and sent[0] == sent[1] and hooks.status(c, sinks)["retrying"] == 0
     print("PASS signed local receiver simulation, retry/backoff and checkpoint", flush=True)
+    initial = req("stats")["live"]
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        url = "live?" + urllib.parse.urlencode(initial)
+        watchers = [pool.submit(req, url) for _ in range(2)]
+        time.sleep(0.15)
+        assert not any(w.done() for w in watchers)
+        demo = tool("write", content="实时同步合成回归123", layer="agent")["memory"]
+        for w in watchers:
+            event = w.result(timeout=4)
+            assert set(event) == {"ok", "live"} and event["live"]["memory"] != initial["memory"]
+            assert event["live"]["files"] == initial["files"]
+    assert req("list?limit=1")["memories"][0]["id"] == demo["id"]
+    preview = req("search?q=123&live=1")
+    assert any(x["id"] == demo["id"] for x in preview["memories"])
+    assert req("list?limit=1")["memories"][0]["access_count"] == 0
+    tool("delete", id=demo["id"])
+    print(
+        "PASS admin live: authenticated long poll, two clients, private write and search without access count",
+        flush=True,
+    )
     s.shutdown()
     s.server_close()
     print("ALL OK free bytes", shutil.disk_usage(stage.base).free, flush=True)

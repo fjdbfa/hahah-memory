@@ -28,6 +28,7 @@ from memory_server.access import Principal
 from memory_server.encoder import MODEL_NAME, LocalEncoder
 from memory_server.errors import Problem, require
 from memory_server.http import Endpoints, MemoryHandler
+from memory_server.live import LiveFeed
 from memory_server.mutations import mutate
 from memory_server.records import prepare
 from memory_server.storage import create_base, insert_row
@@ -67,6 +68,7 @@ os.environ["HF_HUB_OFFLINE"] = "1"
 alias_file = BASE / "project-aliases.json"
 PROJECT_ALIASES = json.loads(alias_file.read_text(encoding="utf-8")) if alias_file.exists() else {}
 encoder = LocalEncoder()
+live = LiveFeed()
 
 
 def db():
@@ -177,7 +179,7 @@ def close_idle(c, row):
         hooks.close_revoked(c, row)
         return
     try:
-        hooks.finish(
+        result = hooks.finish(
             c,
             row["sid"],
             user,
@@ -185,6 +187,7 @@ def close_idle(c, row):
             lambda content, tags: write_outcome(c, user, project, content, tags),
             idle=True,
         )
+        live.committed("session_end", {}, result)
     except Problem as error:
         LOGGER.warning("空闲交接暂缓 status=%d", error.status)
 
@@ -206,6 +209,18 @@ def project_notices(user, op, d, out):
 def dispatch(user, op, d):
     """REST 和 MCP 共用业务分发与授权，管理请求只从同一入口进入。"""
     require(isinstance(d, dict))
+    if op == "live":
+        return live.poll(user, d)
+    if op == "stats" and user.admin:
+        marker = live.snapshot()
+        return dict(_dispatch(user, op, d), live=marker)
+    result = _dispatch(user, op, d)
+    live.committed(op, d, result)
+    return result
+
+
+def _dispatch(user, op, d):
+    """数据库连接关闭、事务结束后，由外层统一发布变更。"""
     if op in ("analytics", "graph"):
         # 这两个只读视图在认证后、建立连接前就应拒绝普通用户。
         require(user.admin, "需要管理员权限", 403)
@@ -219,7 +234,9 @@ def dispatch(user, op, d):
         if op.startswith("file_"):
             return files.dispatch(c, user, op, d, encoder, BASE)
         if op == "search":
-            return queries.search(c, user, d, encoder, MAX_DISTANCE)
+            return queries.search(
+                c, user, d, encoder, MAX_DISTANCE, track_access=not (user.admin and d.get("live") == "1")
+            )
         if op in ("list", "context"):
             return listing(c, user, d, op == "context")
         if op in ("stats", "projects"):

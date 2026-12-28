@@ -76,6 +76,9 @@ let rows = Array.from({ length: 13 }, (_, i) => {
 let requests = [];
 let conflictId;
 let saved;
+const live = { memory: "m1", files: "f1" };
+let pendingPoll = null,
+  liveSearch = false;
 const fixtures = {
   organization: {
     hooks: {
@@ -100,7 +103,8 @@ const fixtures = {
   },
   stats: {
     identity: "admin",
-    version: "5.3.0",
+    version: "5.3.1",
+    live,
     vector_ready: true,
     vectors: 92,
     total: 92,
@@ -208,6 +212,16 @@ let documents = [
         params = u.searchParams;
       if (op === "admin") return route.fulfill({ contentType: "text/html; charset=utf-8", body: admin });
       requests.push(op);
+      if (op === "live") {
+        assert.equal(route.request().headers().authorization, "Bearer fake");
+        assert(!u.search.includes("fake"));
+        if (params.get("memory") !== live.memory || params.get("files") !== live.files)
+          return route.fulfill({ json: { ok: true, live } });
+        assert.equal(pendingPoll, null);
+        pendingPoll = route;
+        return;
+      }
+      if (op === "search" && params.get("live") === "1") liveSearch = true;
       if (op === "write" || op === "update") saved = route.request().postDataJSON();
       let result = fixtures[op] || {};
       if (op.startsWith("file_")) {
@@ -649,6 +663,107 @@ let documents = [
     await p.waitForSelector(".file-record");
     assert.equal(documents.length, 4);
     console.log("file layouts, untrusted preview, versions, download, sharing, search, upload, deletion OK");
+    // 合成变更从第二个写入方发出，无需人工点击刷新。
+    const waitPoll = async () => {
+      for (let i = 0; i < 100 && !pendingPoll; i++) await new Promise((r) => setTimeout(r, 25));
+      assert(pendingPoll, "missing long poll");
+    };
+    const publish = async (kind, disconnect = false) => {
+      await waitPoll();
+      const signal = pendingPoll;
+      pendingPoll = null;
+      live[kind] += "x";
+      if (disconnect) await signal.abort("failed");
+      else await signal.fulfill({ json: { ok: true, live } });
+    };
+    const incoming = async (id, content, disconnect = false) => {
+      rows.unshift({
+        ...originalRows[0],
+        id,
+        content,
+        revision: "live" + id,
+        project: "newspace",
+        agent: "NewAgent",
+        layer: "project",
+        updated_at: now,
+      });
+      fixtures.stats.total++;
+      fixtures.stats.vectors++;
+      await publish("memory", disconnect);
+    };
+    await setWidth(1440);
+    documents.unshift({ ...sampleFile, file_id: "newdoc", filename: "实时文件.md", revision: "doc3" });
+    await publish("files");
+    await p.waitForSelector('.file-record:has-text("实时文件.md")');
+    assert.equal(await p.innerText(".file-name"), sampleFile.filename);
+    // 前一组已删除部分记录，恢复完整样本以覆盖第 12 条跨页的情况。
+    rows = [...originalRows];
+    assert.equal(rows.length, 13);
+    await click("view", "mem");
+    await p.waitForSelector("[data-check]");
+    await click("select", 11);
+    const reading = await p.innerText(".detailhead small");
+    const chosen = p.locator("[data-check]").nth(11);
+    await chosen.check();
+    const id = await chosen.getAttribute("data-check");
+    await p.fill("#q", "保留输入");
+    const toolbarBefore = await p.locator("#filters").elementHandle();
+    const detailBefore = await p.locator("#inspect").elementHandle();
+    projects.unshift({ project: "newspace", count: 1 });
+    fixtures.stats.agents.unshift({ agent: "NewAgent", count: 1 });
+    await incoming(201, "实时监测样例 A");
+    await p.waitForSelector('[data-check="201"]');
+    assert.equal(await p.locator(".record").count(), 13);
+    assert.equal(await p.innerText(".title .count"), String(fixtures.stats.total));
+    assert.equal(await p.inputValue("#q"), "保留输入");
+    assert(await p.locator("#q").evaluate((x) => x === document.activeElement));
+    assert(await p.isChecked(`[data-check="${id}"]`));
+    assert.equal(await p.innerText(".detailhead small"), reading);
+    assert(await toolbarBefore.evaluate((el) => el.isConnected));
+    assert(await detailBefore.evaluate((el) => el.isConnected));
+    assert.equal(await p.locator('#project option[value="newspace"]').count(), 1);
+    assert.equal(await p.locator('#agent option[value="NewAgent"]').count(), 1);
+    assert.equal(await p.locator('.nav-project[data-v="newspace"]').count(), 1);
+    await click("edit");
+    await p.fill("#editor textarea", "未提交的合成草稿");
+    await incoming(202, "实时监测样例 B");
+    await p.waitForTimeout(350);
+    assert.equal(await p.inputValue("#editor textarea"), "未提交的合成草稿");
+    await click("close");
+    await p.waitForSelector('[data-check="202"]');
+    await p.fill("#q", "实时监测样例");
+    await p.press("#q", "Enter");
+    await p.waitForSelector("#listLabel:text('相关结果')");
+    await incoming(203, "无关内容");
+    await waitPoll();
+    assert.equal(await p.locator('[data-check="203"]').count(), 0);
+    assert(liveSearch, "background search must not count as a user access");
+    await incoming(204, "实时监测样例 C", true);
+    await p.waitForSelector('[data-check="204"]');
+    assert.equal(await p.inputValue("#q"), "实时监测样例");
+    await click("clear");
+    await p.waitForSelector('[data-check="203"]');
+    await setWidth(390);
+    await click("select", 1);
+    const mobile = await p.innerText(".detailhead small");
+    await incoming(205, "新增移动端记录");
+    await p.waitForSelector('[data-check="205"]', { state: "attached" });
+    assert.equal(await p.innerText(".detailhead small"), mobile);
+    assert(await p.locator(".detail.show").isVisible());
+    await click("back");
+    await checkWidth("live mobile");
+    assert.equal((await p.locator(".record").first().innerText()).includes("新增移动端记录"), true);
+    await setWidth(1440);
+    await click("view", "public");
+    await p.waitForSelector("#listLabel");
+    await incoming(206, "仅项目可见");
+    await waitPoll();
+    assert.equal(await p.locator('[data-check="206"]').count(), 0);
+    assert.equal(await p.innerText(".title .count"), String(fixtures.stats.public_count));
+    console.log(
+      "live memory and files, active detail, draft, checkbox, counts, silent search, reconnect, filters and mobile OK",
+    );
+
     assert(!errors.length);
     assert(requests.includes("update") && requests.includes("write") && requests.includes("search"));
     console.log("passed");

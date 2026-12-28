@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <code>V5.3</code> &nbsp; <code>Python 3.12</code> &nbsp; <code>SQLite</code> &nbsp; <code>MCP · REST</code>
+  <code>V5.3.1</code> &nbsp; <code>Python 3.12</code> &nbsp; <code>SQLite</code> &nbsp; <code>MCP · REST</code>
 </p>
 
 <p align="center">
@@ -81,6 +81,14 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 - 可用 `.venv/bin/python evaluate_semantics.py` 在本机复测 40 条重要度与隐私样本，以及 45 条里程碑样本。前者按真负、假正、假负、真正统计重要度是否达到 85% 以及是否为私有。后者单独比较 70% 里程碑和 50% 普通记录，按明确表述、意译和反例输出错误下标。自动任务测试模拟带标签的已入库文本，不测试原始对话的内容筛选。
 
 </details>
+
+### 管理页实时更新
+
+从 V5.3.1 开始，管理页打开后会自动接收变更。Agent 写入、任务完成、会话交接或导入成功后，页面更新当前记忆列表、项目与统计数字。文件记忆也会独立更新。搜索和筛选条件保持不变，自动同步不会增加引用次数。编辑弹窗打开时暂缓更新，关闭后自动补齐。
+
+服务通过管理员专用的长轮询接口通知页面。浏览器沿用原有授权请求头，每次只取得普通记忆和文件的两个随机版本标记，再按当前范围重新查询。等待上限 20 秒，有变更时立即返回。页面会合并密集写入，并在断线重连或切回前台时检查遗漏。长轮询不占数据库连接。服务重启后会使用新标记。
+
+升级时请同时更新服务端与管理页，已打开的旧标签页需重新载入一次。反向代理的读取超时建议大于 30 秒。沿用单进程部署，进程外直接改库不会触发通知。会话自动保存仍在任务完成时触发，执行中的进度消息不单独入库。
 
 <a name="files"></a>
 
@@ -178,7 +186,7 @@ curl -fsS http://127.0.0.1:8765/memory/health
 ```json
 {
   "ok": true,
-  "version": "5.3.0",
+  "version": "5.3.1",
   "service": "shared-memory",
   "model": "BAAI/bge-small-zh-v1.5",
   "vector_ready": true,
@@ -402,6 +410,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 | 需要调整的行为 | 代码位置 |
 | --- | --- |
 | HTTP 请求、限流、MCP 工具和协议响应 | [http.py](memory_server/http.py)、[mcp.py](memory_server/mcp.py) |
+| 管理页实时更新 | [live.py](memory_server/live.py)、[admin.html](admin.html) |
 | 身份认证、项目授权、私有及会话范围 | [access.py](memory_server/access.py) |
 | 字段校验、有效期、版本摘要 | [records.py](memory_server/records.py) |
 | 可见性建议、重要度、手动设置优先级 | [assessment.py](memory_server/assessment.py) |
@@ -467,7 +476,8 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 | GET /memory/health | 确认版本、模型和就绪状态 |
 | GET /memory/admin | 管理记忆、导入导出、恢复版本 |
 | POST /memory/mcp | MCP JSON-RPC 入口 |
-| GET /memory/stats | 当前身份和授权范围内的统计 |
+| GET /memory/stats | 当前身份和授权范围内的统计，管理员另有实时标记 |
+| GET /memory/live | 仅限管理员，传入 memory、files 两个版本标记等待变化 |
 | GET /memory/search | 传入 q，可选 project、session_id、limit 和 max_chars |
 | GET /memory/context | 分开返回公共规则与近期记忆 |
 | POST /memory/update | 传入 id、expected_revision 和更新字段 |
@@ -508,7 +518,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 在源码根目录使用 Python 3.12 运行离线回归。以下测试使用合成数据、内存中的 HTTP 报文和临时客户端目录，无需数据库、本地模型文件或网络。
 
 ```bash
-python3 -B -m unittest -v test_assessment test_semantics test_milestones test_records test_protocol test_client
+python3 -B -m unittest -v test_assessment test_semantics test_milestones test_records test_protocol test_client test_live
 ```
 
 离线回归覆盖规则优先级、合成向量匹配、项目别名、快照解析、检索评分、HTTP / MCP 协议和客户端过滤。真实模型评估见 [evaluate_semantics.py](evaluate_semantics.py)。
@@ -518,7 +528,7 @@ python3 -B -m unittest -v test_assessment test_semantics test_milestones test_re
 在已安装上文依赖和模型的隔离副本中，可运行以下命令，涵盖合成图片和扫描 PDF、Office 文本定位、敏感内容、跨作者权限、版本重放、备份和删除。
 
 ```bash
-.venv/bin/python -B -m unittest -v test_assessment test_semantics test_milestones test_records test_protocol test_client test_files test_jobs
+.venv/bin/python -B -m unittest -v test_assessment test_semantics test_milestones test_records test_protocol test_client test_live test_files test_jobs
 .venv/bin/python -B test_v5.py
 ```
 
