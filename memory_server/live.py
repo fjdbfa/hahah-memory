@@ -9,6 +9,7 @@ TIMEOUT_SECONDS = 20
 MAX_WAITERS = 24
 MEMORY_WRITES = frozenset(
     {
+        "project_manage",
         "write",
         "handoff",
         "update",

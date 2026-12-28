@@ -224,6 +224,18 @@ let documents = [
       if (op === "search" && params.get("live") === "1") liveSearch = true;
       if (op === "write" || op === "update") saved = route.request().postDataJSON();
       let result = fixtures[op] || {};
+      if (op === "project_manage") {
+        const body = route.request().postDataJSON();
+        if (body.action === "create") {
+          projects.push({project:"fixture-space", managed_name:body.name, count:0, access:0, last_at:0});
+        } else {
+          const project = projects.find(item => item.project === body.project);
+          assert(project);
+          if (body.action === "rename") project.managed_name = body.name;
+          else project.archived = body.action === "archive";
+        }
+        result = {ok:true};
+      }
       if (op.startsWith("file_")) {
         const body =
           route.request().method() === "POST" ? route.request().postDataJSON() : Object.fromEntries(params);
@@ -789,6 +801,27 @@ let documents = [
     await personalRequest;
     assert.equal(await p.locator(".title h1").innerText(), "个人记忆");
     assert.equal(await p.locator(".title .count").innerText(), "3");
+    await click("view", "projects");
+    await click("createSpace");
+    await p.getByRole("textbox", {name:"项目名称", exact:true}).fill("空项目样本");
+    await p.getByRole("button", {name:"保存", exact:true}).click();
+    const emptySpace = p.locator('.tile[data-v="fixture-space"]');
+    await emptySpace.waitFor();
+    assert.match(await emptySpace.innerText(), /空项目样本[\s\S]*0 条记忆/);
+    await click("manageProjects");
+    await click("renameSpace", "fixture-space");
+    await p.getByRole("textbox", {name:"项目名称", exact:true}).fill("改名后的空间");
+    await p.getByRole("button", {name:"保存", exact:true}).click();
+    await emptySpace.filter({hasText:"改名后的空间"}).waitFor();
+    await click("manageProjects");
+    await click("archiveSpace", "fixture-space");
+    await p.locator("#ok").click();
+    await emptySpace.waitFor({state:"detached"});
+    await click("manageProjects");
+    await click("restoreSpace", "fixture-space");
+    await p.locator("#ok").click();
+    await emptySpace.waitFor();
+    console.log("project creation, renaming, archiving and restoring OK");
     assert(!errors.length);
     assert(requests.includes("update") && requests.includes("write") && requests.includes("search"));
     console.log("passed");

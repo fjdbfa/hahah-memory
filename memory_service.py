@@ -28,6 +28,7 @@ from memory_server import (
 )
 from memory_server.access import Principal
 from memory_server.project_routing import PERSONAL, route_lines
+from memory_server import project_spaces
 from hook_summary import summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
 from memory_server.errors import Problem, require
@@ -83,6 +84,7 @@ def migrate():
     storage.migrate(db)
     with closing(db()) as c:
         file_store.initialize(c)
+        project_spaces.initialize(c)
         c.execute("""CREATE TABLE IF NOT EXISTS desktop_project_names (
             project TEXT NOT NULL, owner TEXT NOT NULL, label TEXT NOT NULL,
             PRIMARY KEY (project, owner)
@@ -302,8 +304,13 @@ def _dispatch(user, op, d):
             )
         if op in ("list", "context"):
             return listing(c, user, d, op == "context")
+        if op == "project_manage":
+            return project_spaces.manage(c, user, d)
         if op in ("stats", "projects"):
-            return queries.stats(c, user, op == "projects", encoder, _START_TS)
+            result = queries.stats(c, user, op == "projects", encoder, _START_TS)
+            if op == "projects" and user.admin:
+                result["projects"] = project_spaces.directory(c, result["projects"])
+            return result
         if op in ("neighbors", "related"):
             return queries.related(c, user, d, encoder, MAX_DISTANCE)
         if op == "history":

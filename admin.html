@@ -1699,7 +1699,7 @@
         symbols = { project: "folder", agent: "lock", public: "globe", session: "time" };
       const personalProject = "codex-local-personal";
       const kbProject = "codex-local-kb95598";
-      const projectTitle = (id) => ({
+      const projectTitle = (id) => projects.find(project => project.project === id)?.managed_name || ({
         [personalProject]: "个人记忆",
         [kbProject]: "9598 知识库",
         "95598": "9598 知识库",
@@ -1707,16 +1707,16 @@
       })[id] || projects.find(project => project.project === id)?.display_name ||
         (id?.startsWith("codex-local-") ? "未命名 Codex 项目" : id);
       const personalCount = () => projects.find(p => p.project === personalProject)?.count || 0;
-      function projectCards() {
+      function projectCards(includeArchived = false) {
         const visible = projects.filter(p => ![personalProject, kbProject, "95598"].includes(p.project));
         const kb = projects.filter(p => [kbProject, "95598"].includes(p.project));
         if (kb.length) visible.push({
-          ...kb[0], project: kbProject,
+          ...(kb.find(p => p.project === kbProject) || kb[0]), project: kbProject,
           count: kb.reduce((sum, p) => sum + p.count, 0),
           access: kb.reduce((sum, p) => sum + p.access, 0),
           last_at: Math.max(...kb.map(p => p.last_at)),
         });
-        return visible.sort((a, b) => b.last_at - a.last_at);
+        return visible.filter(p => includeArchived || !p.archived).sort((a, b) => b.last_at - a.last_at);
       }
       const views = {
         personal: ["个人记忆", "lock"],
@@ -1765,6 +1765,7 @@
       let key = "",
         stats = {},
         projects = [],
+        catalogReady = false,
         agents = [],
         view = "mem",
         filter = {},
@@ -1842,6 +1843,8 @@
           if (s.identity !== "admin") throw Error("需要管理员身份，当前密钥仅供 Agent 使用");
           key = token;
           stats = s;
+          projects = [];
+          catalogReady = false;
           if (remember) sessionStorage.setItem("memkeyV5", token);
           else sessionStorage.removeItem("memkeyV5");
           $("#login").hidden = true;
@@ -2190,6 +2193,7 @@
         if (counts) {
           stats = counts;
           projects = spaces.projects;
+          catalogReady = true;
           agents = stats.agents;
           paintCounts();
           if (view === "projects" || view === "agents") other({});
@@ -2282,11 +2286,13 @@
         nav();
         el.innerHTML = heading() + blank("正在加载…", "refresh");
         try {
-          if (all) {
+          // 登录后的请求可能因切换页面而失效。当前视图必须自己补齐项目目录。
+          if (all || !catalogReady || view === "projects" || view === "personal") {
             const [s, p] = await Promise.all([api("stats"), api("projects")]);
             if (n !== epoch) return;
             stats = s;
             projects = p.projects;
+            catalogReady = true;
             agents = s.agents;
             nav();
           }
@@ -2573,7 +2579,8 @@
           const isP = view === "projects",
             items = isP ? projectCards() : agents;
           el.innerHTML =
-            heading(isP ? btn("new", "新建项目记忆", "plus", "btn primary") : "", items.length) +
+            heading(isP ? btn("manageProjects", "管理空间", "folder") +
+              btn("createSpace", "新建空间", "plus", "btn primary") : "", items.length) +
             `<div class="grid">${
               items
                 .map(
@@ -2760,6 +2767,40 @@
       function popup(title, html) {
         modal.innerHTML = `<div class="between"><h2 id="modalTitle">${esc(title)}</h2>${btn("close", "关闭", "x", "icon")}</div>${html}<div id="warning" role="alert"></div>`;
         if (!modal.open) modal.showModal();
+      }
+      function manageProjectSpaces() {
+        const cards = projectCards(true);
+        popup("管理项目空间", `<div class="stack">${cards.map(p =>
+          `<div class="between wrap"><div><b>${esc(projectTitle(p.project))}</b>
+           <small>${p.count} 条记忆${p.archived ? " · 已归档" : ""}</small></div>
+           <div class="row">${btn("renameSpace", "改名", "edit", "btn", p.project)}
+           ${p.archived ? btn("restoreSpace", "恢复", "refresh", "btn", p.project)
+             : btn("archiveSpace", "归档", "trash", "btn", p.project)}</div></div>`
+        ).join("") || blank("暂无项目空间", "folder")}</div>`);
+      }
+      function spaceEditor(project = "") {
+        popup(project ? "修改项目名称" : "新建项目空间",
+          `<form id="spaceEditor" class="stack"><label>项目名称<input name="spaceName"
+            required maxlength="80" value="${esc(project ? projectTitle(project) : "")}"></label>
+           <div class="between">${btn("close", "取消")}<button class="btn primary" type="submit">保存</button></div></form>`);
+        const form = $("#spaceEditor");
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          const submit = form.querySelector('[type="submit"]');
+          submit.disabled = true;
+          try {
+            await api("project_manage", {
+              action: project ? "rename" : "create", project, name: form.elements.spaceName.value.trim(),
+            });
+            modal.close();
+            notify("项目空间已保存");
+            await refresh(true);
+          } catch (error) {
+            $("#warning").textContent = error.message;
+          } finally {
+            submit.disabled = false;
+          }
+        };
       }
       function editor(r) {
         // 新建时默认自动判断，保留已有的私有或会话筛选。公共范围始终需要明确选择。
@@ -3349,6 +3390,19 @@
           case "project":
             if (v === personalProject) return go("personal");
             return browse({ project: v });
+          case "manageProjects":
+            return manageProjectSpaces();
+          case "createSpace":
+            return spaceEditor();
+          case "renameSpace":
+            return spaceEditor(v);
+          case "archiveSpace":
+          case "restoreSpace":
+            return confirmAction(a === "archiveSpace" ? "归档项目空间" : "恢复项目空间",
+              a === "archiveSpace" ? `归档「${projectTitle(v)}」后会从项目列表隐藏。记忆、附件和权限会保留。`
+                : `恢复后「${projectTitle(v)}」将重新显示在项目列表。`,
+              () => api("project_manage", {action: a === "archiveSpace" ? "archive" : "restore", project: v}),
+              a === "archiveSpace" ? "归档" : "恢复");
           case "agent":
             return browse({ agent: v });
           case "tag":
