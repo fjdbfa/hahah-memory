@@ -91,6 +91,40 @@ class AdapterTest(unittest.TestCase):
         )
         self.assertEqual(len(self.requests), 3)
 
+    def test_desktop_queue_after_host_event(self):
+        """桌面附件必须等当前主会话事件被接受，失败、未映射和子任务均不入队。"""
+        self.config.update(capture_attachments=True, attachment_scopes={"demo": {"inbox": str(self.workspace)}})
+        data = dict(self.event, hook_event_name="UserPromptSubmit", turn_id="offline-turn", prompt="附件测试")
+        with patch("attachment_inbox.schedule") as schedule:
+            client.handle(data, self.config, lambda *_: {"ok":False})
+            client.handle(dict(data, agent_id="child"), self.config, self.post)
+            client.handle(dict(data, cwd=str(self.root)), self.config, self.post)
+            schedule.assert_not_called()
+            client.handle(data, self.config, lambda *_: {"ok":True})
+            schedule.assert_called_once_with(data, self.config, "demo")
+
+    def test_content_routing(self):
+        """项目、跨项目歧义与个人安排分开保存，来源目录无法强制改变归属。"""
+        self.config.update(default_private_project="codex-local-personal", route_by_content=True,
+                           routing_aliases={"demo": ["演示项目"], "other": ["资料项目"]})
+        self.config["projects"][str(self.root / "other")] = "other"
+        self.run_event(
+            hook_event_name="Stop",
+            turn_id="fixture-turn",
+            last_assistant_message=(
+                "演示项目决定统一通过接口提交字段，并记录调用结果。\n"
+                "已整理周末个人安排，傍晚在附近散步并记录观察。\n"
+                "演示项目和资料项目都涉及这次配置，具体归属待验证。\n"
+                "演示项目的密码需要更新。"
+            ),
+        )
+        self.assertEqual([op for op, _ in self.requests], ["task_complete"])
+        first, last = self.requests[0][1]["routes"]
+        self.assertEqual(first["project"], "demo")
+        self.assertEqual(last["project"], "codex-local-personal")
+        self.assertIn("资料项目", last["summary"])
+        self.assertNotIn("密码", str(self.requests))
+
     def test_unmapped_and_missing_ids(self):
         for data in (
             {"cwd": str(self.root)},

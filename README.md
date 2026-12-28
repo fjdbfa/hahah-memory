@@ -90,6 +90,23 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 
 升级时请同时更新服务端与管理页，已打开的旧标签页需重新载入一次。反向代理的读取超时建议大于 30 秒。沿用单进程部署，进程外直接改库不会触发通知。会话自动保存仍在任务完成时触发，执行中的进度消息不单独入库。
 
+## 自动归类与个人记忆
+
+桌面钩子在每轮完成后筛选回复摘要。匹配已有项目的内容进入对应空间，归属不明确的内容进入作者私有的「个人记忆」。本机 Codex 新项目首次写入后，管理页使用 Codex 提供的项目名称。跨空间归类自动保留作者私有权限。
+
+在现有 `client.local.json` 中启用下列选项，并保留原有 HTTPS 地址、密钥环境变量和项目映射。服务端需要给受信桌面写入账号启用 `desktop_projects`，以授权该账号使用 `codex-local-` 项目空间。
+
+```json
+{
+  "discover_desktop_projects": true,
+  "default_private_project": "codex-local-personal",
+  "route_by_content": true,
+  "semantic_project_routing": true
+}
+```
+
+语义归类复用服务端已缓存的 `BAAI/bge-small-zh-v1.5`，无需额外的语言模型调用。项目候选受现有权限约束。个人主题、歧义或分数不足时保留在个人记忆。当前向量原型覆盖示例知识库和 Hahah 项目，其他已登记项目仍可按明确名称匹配。可用 `routing_aliases` 补充简称。
+
 <a name="files"></a>
 
 ## 文件记忆
@@ -130,9 +147,28 @@ payload = {
 
 ### 宿主附件与会话钩子
 
-四个会话钩子只处理会话和结果。普通提示、进度消息以及本地路径不会触发文件上传。受信宿主如果能提供已授权的附件字节，可在客户端配置中显式开启 `"capture_attachments": true`，在 `UserPromptSubmit` 或 `Stop` 事件附加 `memory_attachments` 数组，每项包含 `filename`、`content_base64` 和可选 `source_id`。项目仅来自已配置的工作目录映射，上传强制使用默认私有范围。每次最多 8 份，事件整体上限 14 MiB。
+**Windows 桌面附件**　将 `attachment_inbox.py` 和 `memory_client.py` 放在同一受信目录。在本机 `client.local.json` 中启用 `capture_attachments` 并配置 `attachment_scopes`。以下片段需要合并到现有配置。项目名要与工作区映射完全一致。
 
-这是 Hahah 的可选事件扩展，需宿主实际提供字节并为解析预留足够的钩子时间。没有该字段时，请在应用的文件上传成功回调中调用上面的 REST 或 MCP 接口。适配器不扫描磁盘、不解析聊天中的路径，也不自动回填历史附件。
+```json
+{
+  "capture_attachments": true,
+  "attachment_scopes": {
+    "demo": {
+      "inbox": "D:/demo/附件",
+      "files": ["D:/explicitly-approved.xlsx"],
+      "clipboard": true
+    }
+  }
+}
+```
+
+只把允许自动上传的文档放入专用目录。桌面附件栏属于文本，可以手写，所以必须以目录和文件白名单限定读取范围。只处理本轮标准附件栏，拒绝普通正文路径、链接、网络盘和白名单外文件。可选的 `clipboard` 仅允许五分钟内新建的 Codex 临时 PNG。每次最多 8 份，每份最多 10 MiB。文件以作者私有方式保存，服务端根据来源摘要管理版本。
+
+上传任务用当前用户的 Windows DPAPI 加密暂存。独立进程负责传输与有限重试，后续事件可重新处理待传任务，超过一天的任务在下次处理时过期。不会扫描工作目录或补传历史消息。
+
+**直接传字节的宿主**　不配置 `attachment_scopes` 时可单独启用 `capture_attachments`，在事件中传 `memory_attachments` 数组，每项包含 `filename`、`content_base64` 和可选 `source_id`。事件整体上限 14 MiB。
+
+直接传字节模式需要宿主为同步解析预留时间。若宿主只提供桌面端附件栏，请使用上面的 Windows 桌面附件配置。其他客户端可在附件上传成功后调用文件 REST 或 MCP 接口。
 
 <a name="deploy"></a>
 
@@ -395,7 +431,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 | 有成果，没有交接 | 等待结束事件或空闲收尾。被撤回、过期、转私有或版本已变化的成果不会被复制到新交接中 |
 | 终端出现 `shared-memory hook skipped` | 查看后面的异常类型，检查配置、网络和权限。失败不会阻断正常对话，也不会把原始对话缓存到磁盘重发 |
 
-适配器只处理宿主提供的事件，不读取对话文件。它不会上传用户问题、工具日志或工作目录字段。服务端可以为空闲会话收尾，但无法补回从未收到的成果。交接是独立记录，删除来源后如需清除交接，请单独处理。
+桌面附件模式在 `Stop` 时可从宿主指定的本地会话日志末尾最多读取 2 MiB，仅匹配本轮的用户附件栏。不会上传用户问题、工具日志和本机路径。服务端可以为空闲会话收尾，但无法补回从未收到的成果。交接是独立记录，删除来源后如需清除交接，请单独处理。
 
 </details>
 

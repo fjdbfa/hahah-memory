@@ -1697,7 +1697,29 @@
       const hues = Array.from({ length: 8 }, (_, i) => "var(--node-" + (i + 1) + ")");
       const layers = { project: "项目共享", agent: "作者私有", public: "公共规则", session: "会话记忆" },
         symbols = { project: "folder", agent: "lock", public: "globe", session: "time" };
+      const personalProject = "codex-local-personal";
+      const kbProject = "codex-local-kb95598";
+      const projectTitle = (id) => ({
+        [personalProject]: "个人记忆",
+        [kbProject]: "9598 知识库",
+        "95598": "9598 知识库",
+        "shared-memory": "Hahah 记忆管理",
+      })[id] || projects.find(project => project.project === id)?.display_name ||
+        (id?.startsWith("codex-local-") ? "未命名 Codex 项目" : id);
+      const personalCount = () => projects.find(p => p.project === personalProject)?.count || 0;
+      function projectCards() {
+        const visible = projects.filter(p => ![personalProject, kbProject, "95598"].includes(p.project));
+        const kb = projects.filter(p => [kbProject, "95598"].includes(p.project));
+        if (kb.length) visible.push({
+          ...kb[0], project: kbProject,
+          count: kb.reduce((sum, p) => sum + p.count, 0),
+          access: kb.reduce((sum, p) => sum + p.access, 0),
+          last_at: Math.max(...kb.map(p => p.last_at)),
+        });
+        return visible.sort((a, b) => b.last_at - a.last_at);
+      }
       const views = {
+        personal: ["个人记忆", "lock"],
         mem: ["全部记忆", "mem"],
         files: ["文件记忆", "file"],
         public: ["公共规则", "globe"],
@@ -1834,20 +1856,20 @@
         }
       }
       function projectLinks() {
-        return `${projects.length ? '<div class="section">最近项目</div>' : ""}
- ${projects
+        return `${projectCards().length ? '<div class="section">最近项目</div>' : ""}
+ ${projectCards()
    .slice(0, 5)
    .map(
      (p, i) =>
-       `<button class="nav-project ${filter.project === p.project ? "active" : ""}" data-act="project" data-v="${esc(p.project)}">${ico("folder", 16)}<span class="clip">${esc(p.project)}</span><span class="num">${p.count}</span></button>`,
+       `<button class="nav-project ${filter.project === p.project ? "active" : ""}" data-act="project" data-v="${esc(p.project)}">${ico("folder", 16)}<span class="clip">${esc(projectTitle(p.project))}</span><span class="num">${p.count}</span></button>`,
    )
    .join("")}`;
       }
       function nav() {
         let navBtn = (k) =>
-          `<button data-act="view" data-v="${k}" class="${k === view && !(k === "mem" && filter.project) ? "active" : ""}">${ico(views[k][1], 18)}${views[k][0]}<span class="num">${k === "mem" ? stats.total : k === "public" ? stats.public_count : ""}</span></button>`;
+          `<button data-act="view" data-v="${k}" class="${k === view && !(k === "mem" && filter.project) ? "active" : ""}">${ico(views[k][1], 18)}${views[k][0]}<span class="num">${k === "mem" ? stats.total : k === "public" ? stats.public_count : k === "personal" ? personalCount() : ""}</span></button>`;
         $("aside").innerHTML =
-          `${logo}${btn("nav", "收起导航", "x", "icon nav-close")}<nav aria-label="主导航"><div class="section">记忆库</div>${["mem", "files", "public", "projects", "agents"].map(navBtn).join("")}
+          `${logo}${btn("nav", "收起导航", "x", "icon nav-close")}<nav aria-label="主导航"><div class="section">记忆库</div>${["mem", "personal", "files", "public", "projects", "agents"].map(navBtn).join("")}
  <div class="section">分析与整理</div>${["organization", "graph", "analytics", "report"].map(navBtn).join("")}
  <div id="recentProjects">${projectLinks()}</div>
  <div class="section">管理</div>${navBtn("trash")}${navBtn("guide")}</nav>
@@ -1896,7 +1918,7 @@
         );
       }
       function tags(r, full = false) {
-        return `<div class="wrap tags">${!full && r.project ? `<button class="tag" data-act="project" data-v="${esc(r.project)}">${ico("folder", 13)}<span class="clip">${esc(r.project)}</span></button>` : ""}${r.tags
+        return `<div class="wrap tags">${!full && r.project ? `<button class="tag" data-act="project" data-v="${esc(r.project)}">${ico("folder", 13)}<span class="clip">${esc(projectTitle(r.project))}</span></button>` : ""}${r.tags
           .slice(0, full ? 64 : 2)
           .map(
             (t) =>
@@ -2069,7 +2091,8 @@
             .join("\n")
         )
           return;
-        field.replaceChildren(field.options[0], ...all.map((item) => new Option(item, item)));
+        field.replaceChildren(field.options[0], ...all.map((item) =>
+          new Option(selector === "#project" ? projectTitle(item) : item, item)));
         field.value = value;
       }
 
@@ -2152,7 +2175,7 @@
 
       async function reconcileLive(memoriesChanged, filesChanged) {
         const n = epoch;
-        const memoryView = view === "mem" || view === "public";
+        const memoryView = view === "mem" || view === "public" || view === "personal";
         const filesView = view === "files";
         const [counts, spaces, data] = await Promise.all([
           memoriesChanged ? api("stats") : null,
@@ -2223,6 +2246,10 @@
         if (silent && filter.q) args.set("live", "1");
         for (const [k, v] of Object.entries(filter)) if (v) args.set(k, v);
         if (view === "public") args.set("layer", "public");
+        if (view === "personal") {
+          args.set("project", personalProject);
+          args.set("layer", "agent");
+        }
         return api((filter.q ? "search?" : "list?") + args);
       }
       function listLabel() {
@@ -2264,7 +2291,7 @@
             nav();
           }
           if (view === "files") return await fileLibrary(n, el);
-          if (view === "mem" || view === "public") {
+          if (view === "mem" || view === "public" || view === "personal") {
             const search = !!filter.q;
             const data = await memoryQuery();
             if (n !== epoch) return;
@@ -2279,13 +2306,13 @@
               agent = filter.agent;
             el.innerHTML =
               heading(
-                btn("transfer", "导入导出", "down", "btn optional") +
+                view === "personal" ? "" : btn("transfer", "导入导出", "down", "btn optional") +
                   btn("transfer", "导入导出", "down", "icon compact") +
                   btn("new", "新建记忆", "plus", "btn primary"),
-                Object.values(filter).some(Boolean) ? "" : view === "mem" ? stats.total : stats.public_count,
+                Object.values(filter).some(Boolean) ? "" : view === "mem" ? stats.total : view === "personal" ? personalCount() : stats.public_count,
               ) +
               `<form id="filters" class="row toolbar" role="search"><div class="search">${ico("search", 18)}<input id="q" type="search" aria-label="搜索记忆" placeholder="搜索记忆内容或标签" value="${esc(filter.q)}"><kbd>Ctrl K</kbd>${btn("search", "搜索", "returnKey", "icon")}</div>
- ${view === "mem" ? filterSelect("project", "筛选项目", "folder", [["", "全部项目"], ...projects.map((p) => [p.project, p.project])], project) : ""}
+ ${view === "mem" ? filterSelect("project", "筛选项目", "folder", [["", "全部项目"], ...projects.map((p) => [p.project, projectTitle(p.project)])], project) : ""}
  ${filterSelect("agent", "筛选 Agent", "users", [["", "全部 Agent"], ...agents.map((p) => [p.agent, p.agent])], agent)}
  ${view === "mem" ? filterSelect("layer", "筛选范围", "boxes", [["", "全部范围"], ...Object.entries(layers)], filter.layer) : ""}
  ${Object.values(filter).some(Boolean) ? btn("clear", "清空筛选", "x", "icon") : ""}</form>
@@ -2369,7 +2396,7 @@
      ? blank("正在加载…", "refresh")
      : `<div class="between"><div class="row">${avatar(r.agent)}<strong class="clip">${esc(r.agent)}</strong></div>${label(r)}</div><div class="full" tabindex="0">${esc(r.content)}</div>${tags(r, true)}
  <hr><div class="details">
- ${prop("folder", "所属项目", r.project ? btn("project", r.project, "", "link", r.project) : "未指定")}
+ ${prop("folder", "所属项目", r.project ? btn("project", projectTitle(r.project), "", "link", r.project) : "未指定")}
  ${prop("bars", "重要度", `<div class="row"><div class="meter" aria-hidden="true"><i style="width:${imp}%"></i></div>${imp}%</div>`)}
  ${adviceDetails(r.assessment)}
  ${prop("eye", "被引用", r.access_count + " 次")} ${r.value_score != null ? prop("bars", "整理价值分", r.value_score + " / 100") : ""} ${r.classification && !r.project ? prop("folder", "自动分类", esc(r.classification)) : ""} ${r.auto_tags?.length ? prop("list", "检索标签", esc(r.auto_tags.join(" · "))) : ""} ${r.organization === "disputed" ? prop("check", "状态", "存在争议 · 已降权") : ""}
@@ -2544,7 +2571,7 @@
         }
         if (view === "projects" || view === "agents") {
           const isP = view === "projects",
-            items = isP ? projects : agents;
+            items = isP ? projectCards() : agents;
           el.innerHTML =
             heading(isP ? btn("new", "新建项目记忆", "plus", "btn primary") : "", items.length) +
             `<div class="grid">${
@@ -2554,8 +2581,8 @@
                     p,
                     i,
                   ) => `<button class="card tile" data-act="${isP ? "project" : "agent"}" data-v="${esc(p.project || p.agent)}">
- <span class="row">${isP ? `<span style="color:${hues[i % 8]}">${ico("folder", 24)}</span>` : avatar(p.agent)}<b>${esc(p.project || p.agent)}</b></span><span><strong>${p.count}</strong> 条记忆</span>
- <span class="between"><span class="muted">${isP ? p.agents + " 个 Agent · " + p.access + " 次引用" : "筛选来源"}</span>${ico("arrow")}</span>${isP ? `<small>更新于 ${stamp(p.last_at)}</small>` : ""}</button>`,
+ <span class="row">${isP ? `<span style="color:${hues[i % 8]}">${ico("folder", 24)}</span>` : avatar(p.agent)}<b>${esc(isP ? projectTitle(p.project) : p.agent)}</b></span><span><strong>${p.count}</strong> 条记忆</span>
+ <span class="between"><span class="muted">${isP ? p.access + " 次引用" : "筛选来源"}</span>${ico("arrow")}</span>${isP ? `<small>更新于 ${stamp(p.last_at)}</small>` : ""}</button>`,
                 )
                 .join("") || blank("暂无数据")
             }</div>`;
@@ -2744,7 +2771,7 @@
  <label>共享范围<select name="layer">${options(Object.entries(choices), layer)}</select></label></div>
  ${r ? "" : '<small id="scopeHint">未指定项目时仅作者和管理员可见。指定项目后默认共享，识别为个人内容时转为私有。敏感内容请勿录入。</small>'}
  <label>所属项目<input list="known" name="project" maxlength="64" value="${esc(r?.project ?? filter.project ?? "")}" placeholder="选择或输入项目名"></label><datalist id="known">${options(
-   projects.map((p) => [p.project, p.project]),
+   projects.map((p) => [p.project, projectTitle(p.project)]),
    "",
  )}</datalist>
  <label id="sid">会话标识 · 最多保留 24 小时<input name="session_id" maxlength="100" value="${esc(r?.session_id)}"></label>
@@ -2897,15 +2924,16 @@
 
       function paintCounts() {
         const count = $(".title .count");
-        if (count && (view === "mem" || view === "public"))
-          count.textContent = view === "mem" ? stats.total : stats.public_count;
+        if (count && (view === "mem" || view === "public" || view === "personal"))
+          count.textContent = view === "mem" ? stats.total : view === "personal" ? personalCount() : stats.public_count;
         $('nav [data-v="mem"] .num').textContent = stats.total;
         $('nav [data-v="public"] .num').textContent = stats.public_count;
+        $('nav [data-v="personal"] .num').textContent = personalCount();
         $(".status > span:last-child").textContent = `${stats.vectors} / ${stats.total}`;
         const recent = $("#recentProjects");
         if (!recent.contains(document.activeElement)) recent.innerHTML = projectLinks();
         for (const el of $$(".nav-project")) {
-          const project = projects.find((item) => item.project === el.dataset.v);
+          const project = projectCards().find((item) => item.project === el.dataset.v);
           el.querySelector(".num").textContent = project?.count ?? 0;
         }
       }
@@ -2992,7 +3020,7 @@
       let openedFile = null;
       function fileRecord(f, i) {
         const kind = esc(f.filename.split(".").at(-1).toUpperCase());
-        const source = [f.owner, f.project || "无项目", "v" + f.version, size(f.size), ago(f.updated_at)];
+        const source = [f.owner, f.project ? projectTitle(f.project) : "无项目", "v" + f.version, size(f.size), ago(f.updated_at)];
         return `<article class="record file-record ${active?.file_id === f.file_id ? "active" : ""}" data-row="${i}">
           <button type="button" class="open" data-act="fileSelect" data-v="${i}">
           <span class="between"><span class="row grow"><span class="file-type">${ico("file", 14)}${kind}</span><strong class="clip">${esc(f.filename)}</strong></span>${label(f)}</span>
@@ -3075,7 +3103,7 @@
           <div class="full" tabindex="0">${esc(f.summary)}</div>
           <div class="tags row wrap">${f.keywords.map((k) => `<span class="tag">${esc(k)}</span>`).join("")}</div>
           <hr><div class="details">
-          ${prop("users", "上传者", esc(f.owner))}${prop("folder", "所属项目", esc(f.project || "未指定"))}
+          ${prop("users", "上传者", esc(f.owner))}${prop("folder", "所属项目", esc(f.project ? projectTitle(f.project) : "未指定"))}
           ${prop("bars", "重要度", Math.round(f.importance * 100) + "% · " + esc(f.importance_reason))}
           ${prop("lock", "共享范围", f.blocked ? esc(f.blocked) + "，仅限私有" : share ? "项目成员可读本版正文" : "仅作者和管理员")}
           ${prop("file", "文件大小", size(f.size))}${prop("list", "正文索引", f.characters + " 字 · " + f.chunks + " 个片段")}
@@ -3152,7 +3180,7 @@
         }
       }
       function uploadDialog(prior) {
-        const known = projects.map((p) => [p.project, p.project]);
+        const known = projects.map((p) => [p.project, projectTitle(p.project)]);
         popup(
           prior ? "上传新版" : "上传文件",
           `<form id="fileForm" class="stack">
@@ -3319,6 +3347,7 @@
           case "refresh":
             return refresh(true);
           case "project":
+            if (v === personalProject) return go("personal");
             return browse({ project: v });
           case "agent":
             return browse({ agent: v });

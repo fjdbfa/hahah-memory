@@ -35,6 +35,7 @@ class Principal:
         self.admin = info["role"] == "admin"
         self.reader = info["role"] == "reader"
         self.projects = info.get("projects", [])
+        self.desktop_projects = info.get("desktop_projects") is True and info["role"] == "writer"
 
     def normalize_project(self, name):
         n = str(name or "").strip().lower().replace(" ", "-").replace("_", "-")
@@ -42,7 +43,8 @@ class Principal:
         return self.aliases.get(n, n)
 
     def allowed(self, project):
-        return self.admin or project in self.projects or "*" in self.projects
+        return (self.admin or project in self.projects or "*" in self.projects
+                or self.desktop_projects and project.startswith("codex-local-"))
 
     def scope(self, d, all_projects=False):
         p = self.normalize_project(d.get("project"))
@@ -60,6 +62,9 @@ class Principal:
                         "(m.layer='project' AND m.project IN (" + ",".join("?" * len(self.projects)) + "))"
                     )
                     args.extend(self.projects)
+                if self.desktop_projects and p:
+                    grants.append("(m.layer='project' AND m.project=?)")
+                    args.append(p)
             if not self.reader:
                 grants.append("(m.layer='agent' AND m.agent=?)")
                 args.append(self.name)
@@ -67,7 +72,10 @@ class Principal:
                     grants.append("(m.layer='session' AND m.agent=? AND m.session_id=?)")
                     args.extend([self.name, sid])
             cond.append("(" + " OR ".join(grants) + ")")
-        if p:
+        if p == "codex-local-kb95598" and self.admin:
+            cond.append("m.project IN (?,?)")
+            args.extend((p, "95598"))
+        elif p:
             cond.append("(m.project=? OR m.layer='public')")
             args.append(p)
         elif not all_projects and not self.admin:

@@ -23,7 +23,14 @@ LINK = re.compile(r"!?\[([^\]\n]{0,120})\]\([^)]+\)|(?:https?|file|ssh)://\S+", 
 LOCAL_PATH = re.compile(r"[a-z]:[\\/]|\\\\|(?:^|\s)/(?:[^/\s]+/)+", re.IGNORECASE)
 
 
-def summarize(message: str) -> str:
+TECHNICAL = re.compile(r"启动|配置|原理|流程|机制|事务|索引|调用|参数|依赖|路由|架构|测试环境|接口|字段|校验|请求")
+INLINE = re.compile(r"\x60([^\x60]+)\x60")
+IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,79}")
+API_ROUTE = re.compile(r"/(?:api|chat|rest|rpc|v[0-9]+)(?:/[a-z][a-z0-9_-]{0,29}){1,4}", re.I)
+STEPS = re.compile(r"^\d{1,2}[.)、]\s*")
+
+
+def summarize(message: str, include_general: bool = False) -> str:
     """选取至多四条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
     if not isinstance(message, str) or len(message) > MAX_INPUT:
         return ""
@@ -38,11 +45,21 @@ def summarize(message: str) -> str:
         if len(raw) > MAX_RESULT * 3:
             continue
         line = LINK.sub(r"\1", raw).replace("**", "").strip(" \t*#-•")
-        if SENSITIVE.search(line) or LOCAL_PATH.search(line):
+        if SENSITIVE.search(line):
             continue
-        if not 5 <= len(line) <= MAX_RESULT or "?" in line or "？" in line or "`" in line:
+        spans = INLINE.findall(line)
+        if any(not (IDENTIFIER.fullmatch(value) or API_ROUTE.fullmatch(value)) for value in spans):
             continue
-        if RESULT.search(line) and line not in clean:
+        prose = INLINE.sub("字段", line)
+        if LOCAL_PATH.search(prose) or "\x60" in prose:
+            continue
+        if not 5 <= len(line) <= MAX_RESULT or "?" in line or "？" in line:
+            continue
+        technical = len(line) >= 25 and (
+            TECHNICAL.search(line) or (spans and (STEPS.match(line) or re.search(r"上传|下载|前端|后端|返回", line)))
+        )
+        substantive = include_general and len(line) >= 25 and re.search(r"[。！.]", line)
+        if (RESULT.search(line) or technical or substantive) and line not in clean:
             clean.append(line)
         if len(clean) == MAX_LINES:
             break

@@ -3,6 +3,8 @@
 import json
 import logging
 import os
+import re
+import unicodedata
 import sqlite3
 import struct
 import threading
@@ -25,6 +27,8 @@ from memory_server import (
     transfer,
 )
 from memory_server.access import Principal
+from memory_server.project_routing import PERSONAL, route_lines
+from hook_summary import summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
 from memory_server.errors import Problem, require
 from memory_server.http import Endpoints, MemoryHandler
@@ -79,6 +83,10 @@ def migrate():
     storage.migrate(db)
     with closing(db()) as c:
         file_store.initialize(c)
+        c.execute("""CREATE TABLE IF NOT EXISTS desktop_project_names (
+            project TEXT NOT NULL, owner TEXT NOT NULL, label TEXT NOT NULL,
+            PRIMARY KEY (project, owner)
+        )""")
 
 
 def backup():
@@ -140,9 +148,12 @@ def init():
         backfill()
 
 
-def write_outcome(c, user, project, content, tags):
+def write_outcome(c, user, project, content, tags, keep_private=False):
     """沿用凭据作者和授权项目，入库前判断重要度，个人内容只对作者和管理员可见。"""
-    return mutate(c, user, "write", {"project": project, "content": content, "tags": tags}, encoder)
+    data = {"project": project, "content": content, "tags": tags}
+    if project == "codex-local-personal" or keep_private:
+        data["layer"] = "agent"
+    return mutate(c, user, "write", data, encoder)
 
 
 def lifecycle(c, user, op, d):
@@ -155,15 +166,67 @@ def lifecycle(c, user, op, d):
     sid = hooks.fingerprint(user.name, project, hooks.identifier(d.get("session_id")))
 
     def write(content, tags):
-        return write_outcome(c, user, project, content, tags)
+        return write_outcome(c, user, project, content, tags,
+                             keep_private=op == "task_complete" and d.get("keep_private") is True)
 
     def context():
-        return listing(c, user, {"project": project, "layer": "project", "limit": 6}, True)
+        layer = "agent" if project == "codex-local-personal" else "project"
+        return listing(c, user, {"project": project, "layer": layer, "limit": 6}, True)
 
     if op in ("session_start", "session_poll"):
         return hooks.open_session(c, sid, user.name, project, context, op == "session_start")
     if op == "task_complete":
-        return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write)
+        routes = d.get("routes")
+        if routes is not None:
+            require(isinstance(routes, list) and 1 <= len(routes) <= 4, "无效的归类结果")
+            targets = {}
+            for route in routes:
+                require(isinstance(route, dict), "无效的归类结果")
+                target = user.normalize_project(route.get("project"))
+                text = route.get("summary")
+                require(target and user.allowed(target), "项目未授权", 403)
+                require(target not in targets and isinstance(text, str) and 0 < len(text) <= 640,
+                        "无效的归类摘要")
+                label = route.get("display_name")
+                if not (user.desktop_projects and re.fullmatch(r"codex-local-[a-f0-9]{24}", target)
+                        and isinstance(label, str) and 1 <= len(label.strip()) <= 80
+                        and not any(unicodedata.category(char).startswith("C") for char in label)):
+                    label = None
+                targets[target] = (text, label)
+            candidates = d.get("semantic_projects")
+            if user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
+                allowed = {p for p in candidates if isinstance(p, str) and user.allowed(p)}
+                pieces = [
+                    (line, target) for target, (text, _) in targets.items()
+                    for line in summarize(text, include_general=True).splitlines()
+                ]
+                groups = {}
+                for (line, _), destination in zip(pieces, route_lines(encoder, pieces, allowed), strict=True):
+                    groups.setdefault(destination, []).append(line)
+                names = {target: label for target, (_, label) in targets.items()}
+                targets = {
+                    target: ("\n".join(lines)[:640], names.get(target))
+                    for target, lines in groups.items() if user.allowed(target)
+                }
+            turn = hooks.identifier(d.get("turn_id"))
+            results = []
+            for target, (text, label) in targets.items():
+                target_sid = hooks.fingerprint(user.name, target, hooks.identifier(d.get("session_id")))
+                hooks.open_session(c, target_sid, user.name, target, lambda: {"ok": True}, False)
+                def write_routed(content, tags):
+                    result = write_outcome(c, user, target, content, tags, keep_private=target != project)
+                    if label:
+                        c.execute(
+                            "INSERT INTO desktop_project_names VALUES (?,?,?) "
+                            "ON CONFLICT(project,owner) DO UPDATE SET label=excluded.label",
+                            (target, user.name, label.strip()),
+                        )
+                    return result
+                results.append(hooks.complete(c, target_sid, turn, text, write_routed, include_general=True))
+            return {"ok": True, "saved": any(item.get("saved") for item in results),
+                    "ids": [item["id"] for item in results if "id" in item]}
+        return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write,
+                              include_general=d.get("include_general") is True)
     return hooks.finish(c, sid, user, project, write)
 
 

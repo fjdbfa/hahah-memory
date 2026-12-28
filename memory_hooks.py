@@ -148,10 +148,10 @@ def open_session(c, sid, actor, project, context, start):
         return out
 
 
-def complete(c, sid, turn, text, write):
+def complete(c, sid, turn, text, write, include_general=False):
     """每个宿主轮次只提交一次。任务引用与原文一起提交，失败一起回滚。"""
     turn = fingerprint(identifier(turn))
-    summary = summarize(text)
+    summary = summarize(text, include_general=include_general)
     if not summary:
         return {"ok": True, "saved": False, "reason": "filtered"}
     with c:

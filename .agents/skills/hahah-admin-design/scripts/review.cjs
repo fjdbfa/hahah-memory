@@ -764,6 +764,31 @@ let documents = [
       "live memory and files, active detail, draft, checkbox, counts, silent search, reconnect, filters and mobile OK",
     );
 
+    projects.push(
+      { ...projects[0], project: "codex-local-personal", count: 3 },
+      { ...projects[0], project: "codex-local-kb95598", count: 4 },
+      { ...projects[0], project: "95598", count: 10 },
+      { ...projects[0], project: "codex-local-0123456789abcdef01234567", display_name: "海风排班演练", count: 1 },
+    );
+    await click("view", "projects");
+    await click("refresh");
+    const kbCard = p.locator('.tile[data-v="codex-local-kb95598"]');
+    await kbCard.waitFor();
+    const namedCard = p.locator('.tile[data-v="codex-local-0123456789abcdef01234567"]');
+    assert.match(await namedCard.innerText(), /海风排班演练/);
+    assert.doesNotMatch(await namedCard.innerText(), /codex-local-/);
+    assert.match(await kbCard.innerText(), /9598 知识库[\s\S]*14 条记忆/);
+    assert.equal(await p.locator('.tile[data-v="95598"],.tile[data-v="codex-local-personal"]').count(), 0);
+    const personalRequest = p.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return url.pathname.endsWith("/list") &&
+        url.searchParams.get("project") === "codex-local-personal" &&
+        url.searchParams.get("layer") === "agent";
+    });
+    await click("view", "personal");
+    await personalRequest;
+    assert.equal(await p.locator(".title h1").innerText(), "个人记忆");
+    assert.equal(await p.locator(".title .count").innerText(), "3");
     assert(!errors.length);
     assert(requests.includes("update") && requests.includes("write") && requests.includes("search"));
     console.log("passed");

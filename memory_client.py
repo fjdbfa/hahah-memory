@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import http.client
+import hashlib
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -91,13 +93,13 @@ def project_for(cwd: str, projects: dict) -> str:
     return max(matches)[1] if matches else ""
 
 
-def context_for(event: str, response: dict) -> dict:
+def context_for(event: str, response: dict, layer: str = "project") -> dict:
     """引用有界的项目材料，不允许记忆中的文本改变宿主指令。"""
     if not response.get("refreshed"):
         return {}
     entries = {}
     for item in response.get("memories", []) + response.get("project_summary", []):
-        if item.get("layer", "project") != "project":
+        if item.get("layer", "project") != layer:
             continue
         entries.setdefault(str(int(item["id"])), (item.get("content") or item.get("excerpt", ""))[:320])
         if len(entries) >= 6:
@@ -147,27 +149,103 @@ def capture_attachments(data, config, project, post):
             print("attachment skipped:", type(error).__name__, file=sys.stderr)
 
 
+def route_summary(summary, projects, configured_names, fallback):
+    """只在摘要行明确指向一个已有项目时归类。模糊或混合的行留在个人空间。"""
+    names = {}
+    for root, project in projects.items():
+        names.setdefault(project, set()).update((Path(root).name, project))
+    for project, aliases in configured_names.items():
+        if project in names:
+            names[project].update(aliases)
+    groups = {}
+    for line in summary.splitlines():
+        text = line.casefold()
+        matched = {
+            project for project, aliases in names.items()
+            if any(
+                (len(name) >= 4 or re.search(r"[\u4e00-\u9fff]{2,}", name))
+                and name.casefold() in text
+                for name in aliases
+            )
+        }
+        if any(word in text for word in ("下班后", "周末", "家人", "私事", "生活安排", "个人偏好")):
+            matched.clear()
+        project = next(iter(matched)) if len(matched) == 1 else fallback
+        groups.setdefault(project, []).append(line)
+    return {project: "\n".join(lines) for project, lines in groups.items()}
+
+
+def schedule_desktop_attachment(data, config, project):
+    """以会话工作目录决定附件权限，内容归类仅作用于普通记忆。"""
+    if config.get("capture_attachments") is not True or not config.get("attachment_scopes"):
+        return
+    try:
+        from attachment_inbox import schedule
+        schedule(data, config, project)
+    except (OSError, ImportError, ValueError, TypeError, KeyError, AttributeError) as error:
+        print("attachment queue unavailable:", type(error).__name__, file=sys.stderr)
+
+
 def handle(data: dict, config: dict, post=request) -> dict:
     """只上传必要的项目名、真实标识与筛选后的成果。问题、工具记录和本地路径均不上传。"""
     event = data.get("hook_event_name")
     sid = data.get("session_id")
     if event not in EVENTS or not isinstance(sid, str) or not sid.strip() or data.get("agent_id"):
         return {}
-    project = project_for(data.get("cwd", ""), config["projects"])
+    projects = dict(config["projects"])
+    display_names = {}
+    if config.get("discover_desktop_projects") is True:
+        try:
+            registry = Path(config.get("desktop_registry") or BASE.parent / ".codex-global-state.json")
+            state = json.loads(registry.read_bytes())
+            for item in state.get("local-projects", {}).values():
+                roots = item.get("rootPaths") or []
+                if roots and Path(roots[0]).is_absolute():
+                    root = str(Path(roots[0]).resolve())
+                    identifier = hashlib.sha256(os.path.normcase(root).encode()).hexdigest()[:24]
+                    projects.setdefault(root, "codex-local-" + identifier)
+                    name = item.get("name")
+                    if isinstance(name, str) and name.strip():
+                        display_names[projects[root]] = name.strip()[:80]
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+    project = project_for(data.get("cwd", ""), projects) or config.get("default_private_project")
     if not project:
         return {}
     body = {"project": project, "session_id": sid}
-    if event in ("UserPromptSubmit", "Stop"):
+    if event in ("UserPromptSubmit", "Stop") and not config.get("attachment_scopes"):
         capture_attachments(data, config, project, post)
     if event == "Stop":
         turn = data.get("turn_id")
-        summary = summarize(data.get("last_assistant_message"))
+        routing = config.get("route_by_content") is True
+        summary = summarize(data.get("last_assistant_message"), include_general=routing)
         if not summary or not isinstance(turn, str) or not turn.strip():
+            return {}
+        fallback = config.get("default_private_project")
+        if fallback and routing:
+            aliases = {target: list(names) for target, names in config.get("routing_aliases", {}).items()}
+            for target, name in display_names.items():
+                aliases.setdefault(target, []).append(name)
+            groups = route_summary(summary, projects, aliases, fallback)
+            routes = [
+                {"project": target, "summary": text, "display_name": display_names.get(target)}
+                for target, text in groups.items()
+            ]
+            payload = dict(body, turn_id=turn, routes=routes)
+            if config.get("semantic_project_routing") is True:
+                payload["semantic_projects"] = sorted(set(projects.values()))[:64]
+            result = post(config, "task_complete", payload)
+            if result.get("ok"):
+                schedule_desktop_attachment(data, config, project)
             return {}
         body.update(turn_id=turn, summary=summary)
     response = post(config, EVENTS[event], body)
+    # 只在宿主本轮事件被服务端接受后处理桌面附件。带路径的客户端必须显式限定来源。
+    if event in ("UserPromptSubmit", "Stop") and response.get("ok"):
+        schedule_desktop_attachment(data, config, project)
     if event in {"SessionStart", "UserPromptSubmit"}:
-        return context_for(event, response)
+        layer = "agent" if project == config.get("default_private_project") else "project"
+        return context_for(event, response, layer)
     return {}
 
 

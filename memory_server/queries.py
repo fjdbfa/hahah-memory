@@ -212,7 +212,8 @@ def stats(c, user, projects, encoder, started_at):
     cond, args = user.scope({}, True)
     if projects:
         rows = c.execute(
-            f"""SELECT project,count(*) c,count(distinct agent) agents,sum(access_count) acc,max(updated_at) last_at
+            f"""SELECT project,count(*) c,count(distinct agent) agents,sum(access_count) acc,max(updated_at) last_at,
+                 (SELECT label FROM desktop_project_names n WHERE n.project=m.project AND n.owner='codex') AS label
                  FROM memories m WHERE {cond} AND project<>'' GROUP BY project ORDER BY last_at DESC""",
             args,
         )
@@ -222,7 +223,8 @@ def stats(c, user, projects, encoder, started_at):
         return {
             "ok": True,
             "projects": [
-                {"project": r[0], "count": r[1], "agents": r[2], "access": r[3], "last_at": r[4]}
+                {"project": r[0], "count": r[1], "agents": r[2], "access": r[3], "last_at": r[4],
+                 "display_name": r[5]}
                 for r in rows
             ],
             "unassigned": unassigned,
