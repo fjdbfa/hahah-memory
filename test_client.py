@@ -58,6 +58,39 @@ class AdapterTest(unittest.TestCase):
         self.assertEqual(set(self.requests[1][1]), {"project", "session_id"})
         self.assertNotIn("不会读取", json.dumps(self.requests, ensure_ascii=False))
 
+    def test_attachment_bytes_only(self):
+        event = {
+            "hook_event_name": "UserPromptSubmit",
+            "memory_attachments": [
+                {"filename": "no-path.txt", "path": "never-read"},
+                {
+                    "filename": "sample.txt",
+                    "source_id": "note",
+                    "content_base64": "YQ==",
+                    "layer": "project",
+                    "agent": "spoof",
+                },
+            ],
+        }
+        self.run_event(**event)
+        self.assertEqual([r[0] for r in self.requests], ["session_poll"])
+        self.config["capture_attachments"] = True
+        self.run_event(**dict(event, session_id=""))
+        self.run_event(**event)
+        self.assertEqual(
+            self.requests[1],
+            (
+                "file_upload",
+                {
+                    "project": "demo",
+                    "filename": "sample.txt",
+                    "source_id": "note",
+                    "content_base64": "YQ==",
+                },
+            ),
+        )
+        self.assertEqual(len(self.requests), 3)
+
     def test_unmapped_and_missing_ids(self):
         for data in (
             {"cwd": str(self.root)},

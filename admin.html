@@ -650,6 +650,79 @@
         background: var(--panel);
         box-shadow: var(--edge-shadow);
       }
+      /* 文件引用保留来源信息，窄屏复用记忆详情的单栏与返回路径。 */
+      .file-record .open,
+      .file-record .row,
+      .file-record strong {
+        min-width: 0;
+      }
+      .file-record .file-type {
+        display: inline-flex;
+        align-items: center;
+        gap: var(--space-02);
+        color: var(--secondary);
+        font: var(--weight-medium) var(--text-caption) var(--mono);
+        padding: var(--space-02) var(--space-03);
+        border-radius: var(--radius-sm);
+        background: var(--soft);
+        flex: none;
+      }
+      .file-record .summary {
+        color: var(--secondary);
+        font-size: var(--text-body);
+      }
+      .file-source,
+      .file-record .tags,
+      .file-evidence {
+        overflow-wrap: anywhere;
+        line-height: var(--leading-body);
+      }
+      .file-source {
+        display: block;
+        margin-top: var(--space-03);
+        font-size: var(--text-caption);
+        color: var(--muted);
+      }
+      .file-evidence {
+        padding: var(--space-04) var(--space-05);
+        border-inline-start: var(--marker) solid var(--frame);
+        background: var(--rail);
+        border-radius: var(--radius-sm);
+        white-space: pre-wrap;
+      }
+      .file-evidence.hit {
+        border-color: var(--accent);
+        background: var(--selected);
+      }
+      .file-empty {
+        padding: var(--space-09) var(--inset);
+        display: grid;
+        justify-items: center;
+        gap: var(--space-04);
+        text-align: center;
+      }
+      .file-empty .muted {
+        margin: 0;
+        line-height: var(--leading-body);
+      }
+      .file-version {
+        display: grid;
+        text-align: left;
+        justify-items: start;
+        padding: var(--space-04);
+        border: var(--border) solid var(--line);
+        border-radius: var(--radius-control);
+        gap: var(--space-02);
+        overflow-wrap: anywhere;
+      }
+      .file-version[aria-pressed="true"] {
+        background: var(--selected);
+        border-color: var(--accent);
+      }
+      .file-name {
+        overflow-wrap: anywhere;
+        margin-bottom: var(--space-05);
+      }
       .list,
       .detail {
         box-shadow: none;
@@ -1626,6 +1699,7 @@
         symbols = { project: "folder", agent: "lock", public: "globe", session: "time" };
       const views = {
         mem: ["全部记忆", "mem"],
+        files: ["文件记忆", "file"],
         public: ["公共规则", "globe"],
         projects: ["项目空间", "folder"],
         agents: ["来源 Agent", "users"],
@@ -1760,7 +1834,7 @@
         let navBtn = (k) =>
           `<button data-act="view" data-v="${k}" class="${k === view && !(k === "mem" && filter.project) ? "active" : ""}">${ico(views[k][1], 18)}${views[k][0]}<span class="num">${k === "mem" ? stats.total : k === "public" ? stats.public_count : ""}</span></button>`;
         $("aside").innerHTML =
-          `${logo}${btn("nav", "收起导航", "x", "icon nav-close")}<nav aria-label="主导航"><div class="section">记忆库</div>${["mem", "public", "projects", "agents"].map(navBtn).join("")}
+          `${logo}${btn("nav", "收起导航", "x", "icon nav-close")}<nav aria-label="主导航"><div class="section">记忆库</div>${["mem", "files", "public", "projects", "agents"].map(navBtn).join("")}
  <div class="section">分析与整理</div>${["organization", "graph", "analytics", "report"].map(navBtn).join("")}
  ${projects.length ? '<div class="section">最近项目</div>' : ""}
  ${projects
@@ -1771,7 +1845,7 @@
    )
    .join("")}
  <div class="section">管理</div>${navBtn("trash")}${navBtn("guide")}</nav>
- <div class="profile row"><span class="avatar">A</span><div class="grow"><h3>管理员</h3><small>Hahah · V5.2</small></div>${btn("logout", "断开连接", "out", "icon")}</div>`;
+ <div class="profile row"><span class="avatar">A</span><div class="grow"><h3>管理员</h3><small>Hahah · V5.3</small></div>${btn("logout", "断开连接", "out", "icon")}</div>`;
         const dark = document.documentElement.classList.contains("dark");
         $("header").innerHTML =
           `<div class="row crumb">${btn("nav", "导航菜单", "menu", "icon mobile")}<span class="muted optional row">${ico("panel", 16)} 工作台</span><span class="optional">${ico("right", 14)}</span><span class="crumb-view">${views[view][0]}</span></div><div class="row"><span class="status" role="status"><span class="beats">${ico("activity")}</span>${stats.vector_ready ? "向量就绪" : "索引加载中"} <span>${stats.vectors} / ${stats.total}</span></span><i class="split"></i>${btn("refresh", "刷新", "refresh", "icon")}${btn("theme", dark ? "浅色模式" : "深色模式", dark ? "sun" : "moon", "icon")}</div>`;
@@ -1807,8 +1881,11 @@
       function adviceDetails(advice) {
         if (!advice) return "";
         return (
-          prop("spark", "重要度建议", `${Math.round(advice.importance * 100)}% · ${esc(advice.importance_reason)}`) +
-          prop("lock", "范围建议", `${esc(layers[advice.layer])} · ${esc(advice.scope_reason)}`)
+          prop(
+            "spark",
+            "重要度建议",
+            `${Math.round(advice.importance * 100)}% · ${esc(advice.importance_reason)}`,
+          ) + prop("lock", "范围建议", `${esc(layers[advice.layer])} · ${esc(advice.scope_reason)}`)
         );
       }
       function tags(r, full = false) {
@@ -1818,7 +1895,9 @@
             (t) =>
               `<button class="tag" data-act="tag" data-v="${esc(t)}"><span class="clip"># ${esc(t)}</span></button>`,
           )
-          .join("")}${!full && r.tags.length > 2 ? `<small>+${r.tags.length - 2}</small>` : ""}${full ? "" : adviceBadges(r)}</div>`;
+          .join(
+            "",
+          )}${!full && r.tags.length > 2 ? `<small>+${r.tags.length - 2}</small>` : ""}${full ? "" : adviceBadges(r)}</div>`;
       }
       function browse(change = {}) {
         view = "mem";
@@ -1834,9 +1913,9 @@
         return `<div class="filter-slot ${value ? "chosen" : ""}">${ico(symbol, 16)}<span aria-hidden="true" class="clip">${esc(label)}</span>${ico("chevron", 14)}<select id="${id}" aria-label="${title}" title="${esc(label)}">${options(pairs, value)}</select></div>`;
       }
       function trapFocus(event, root) {
-        const nodes = [...root.querySelectorAll('button:enabled,[tabindex="0"],a[href]')].filter(
-          (node) => node.getClientRects().length,
-        );
+        const nodes = [
+          ...root.querySelectorAll('button:enabled,[tabindex="0"],a[href],select:enabled'),
+        ].filter((node) => node.getClientRects().length);
         if (!nodes.length) return;
         if (event.shiftKey && document.activeElement === nodes[0]) {
           event.preventDefault();
@@ -1894,13 +1973,15 @@
         return api((filter.q ? "search?" : "list?") + args);
       }
       function listLabel() {
-        return filter.q ? "相关结果 · " + rows.length + (rows.length === 100 ? "（最多 100 条）" : "") : "最近更新";
+        return filter.q
+          ? "相关结果 · " + rows.length + (rows.length === 100 ? "（最多 100 条）" : "")
+          : "最近更新";
       }
       function record(r, i) {
         return `<article data-row="${i}" class="record ${active?.id === r.id ? "active" : ""}"><input type="checkbox" aria-label="选中记忆 ${r.id}" data-check="${r.id}"><div class="grow"><button type="button" class="open" data-act="select" data-v="${i}"><span class="between by"><span class="row">${avatar(r.agent)}<span class="clip">${esc(r.agent)}</span>${label(r)}${r.pinned ? '<span class="pin">' + ico("pin", 14) + "</span>" : ""}</span><time title="${stamp(r.updated_at)}">${ago(r.updated_at)}</time></span><span class="summary">${esc(r.content)}</span></button>${tags(r)}</div></article>`;
       }
       function pageLinks(next) {
-        return !filter.q && (page || next)
+        return (view === "files" || !filter.q) && (page || next)
           ? `<div class="between foot">${btn("prev", "上一页", "left", "link").replace("<button", page ? "<button" : "<button disabled")}<small>第 ${page + 1} 页</small>${btn("next", "下一页", "right", "link").replace("<button", next ? "<button" : "<button disabled")}</div>`
           : "";
       }
@@ -1921,6 +2002,7 @@
             agents = s.agents;
             nav();
           }
+          if (view === "files") return await fileLibrary(n, el);
           if (view === "mem" || view === "public") {
             const search = !!filter.q;
             const data = await memoryQuery();
@@ -2473,7 +2555,7 @@
           }
         };
       }
-// 只补齐普通列表缺少的行。重复执行搜索会改变引用次数和排名。
+      // 只补齐普通列表缺少的行。重复执行搜索会改变引用次数和排名。
       async function deleteMemories(selected) {
         const removed = new Map();
         let message = "";
@@ -2641,7 +2723,293 @@
           notify(e.message);
         }
       };
+      // 文件页与普通记忆共用筛选、抽屉、焦点管理和请求序号，避免切页后误用旧响应。
+      const fileTypes = ".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.bmp";
+      let openedFile = null;
+      function fileRecord(f, i) {
+        const kind = esc(f.filename.split(".").at(-1).toUpperCase());
+        const source = [f.owner, f.project || "无项目", "v" + f.version, size(f.size), ago(f.updated_at)];
+        return `<article class="record file-record ${active?.file_id === f.file_id ? "active" : ""}" data-row="${i}">
+          <button type="button" class="open" data-act="fileSelect" data-v="${i}">
+          <span class="between"><span class="row grow"><span class="file-type">${ico("file", 14)}${kind}</span><strong class="clip">${esc(f.filename)}</strong></span>${label(f)}</span>
+          <span class="summary">${esc(f.excerpt || f.summary)}</span>
+          ${f.location ? `<span class="file-source">${esc(f.match)}命中 · ${esc(f.location)}</span>` : ""}
+          <span class="file-source">${esc(source.join(" · "))}${f.blocked ? " · 限私有" : ""}${f.indexed ? "" : " · 待补向量"}</span>
+          </button></article>`;
+      }
+      async function fileLibrary(n, el) {
+        const args = new URLSearchParams({ limit: 12, offset: page * 12 });
+        for (const [k, value] of Object.entries(filter)) if (value) args.set(k, value);
+        const result = await api((filter.q ? "file_search?" : "file_list?") + args);
+        if (n !== epoch) return;
+        if (page && !result.files.length) {
+          page--;
+          return refresh();
+        }
+        rows = result.files;
+        active = rows.find((f) => f.file_id === active?.file_id) || rows[0];
+        const filtered = Object.values(filter).some(Boolean);
+        const known = [
+          ...new Set(
+            [...projects.map((p) => p.project), ...rows.map((f) => f.project), filter.project].filter(
+              Boolean,
+            ),
+          ),
+        ];
+        el.innerHTML =
+          heading(btn("fileNew", "上传文件", "up", "btn primary"), result.total) +
+          `<form class="row toolbar" id="filters" role="search"><div class="search">${ico("search", 18)}<input id="q" type="search" aria-label="搜索文件" placeholder="搜索文件名或正文" value="${esc(filter.q)}"><kbd>Ctrl K</kbd>${btn("fileFind", "搜索文件", "returnKey", "icon")}</div>
+          ${filterSelect("project", "筛选项目", "folder", [["", "全部项目"], ...known.map((p) => [p, p])], filter.project)}
+          ${filterSelect(
+            "layer",
+            "筛选范围",
+            "lock",
+            [
+              ["", "全部范围"],
+              ["agent", layers.agent],
+              ["project", layers.project],
+            ],
+            filter.layer,
+          )}
+          ${filtered ? btn("clear", "清空筛选", "x", "icon") : ""}</form>` +
+          (rows.length
+            ? `<div class="columns"><div class="card list">
+            <div class="between listhead"><span>${filter.q ? "匹配文件" : "最近更新"}</span><small>${filter.q ? "每份文件显示最相关片段" : "仅显示最新版本"}</small></div>
+            ${rows.map(fileRecord).join("")}${pageLinks((page + 1) * 12 < result.total)}</div>
+            <section class="card detail" aria-label="文件详情"></section></div>`
+            : `<section class="card file-empty">${ico(filtered ? "search" : "file", 32)}
+            <h2>${filtered ? "没有匹配的文件" : "上传第一份文件"}</h2>
+            <p class="muted">${filtered ? "换个关键词或清空筛选后再试。" : "自动提取正文、生成摘要并建立本地索引。默认仅作者和管理员可见。"}</p>
+            ${filtered ? btn("clear", "清空筛选", "x") : "<small>PDF、Office 文档、文本和图片 · 每份最多 10 MiB</small>"}</section>`);
+        $("#filters").onsubmit = (event) => {
+          event.preventDefault();
+          findFiles();
+        };
+        $$("#filters select").forEach((field) => (field.onchange = findFiles));
+        $("#q").onsearch = (e) => {
+          if (e.target.isConnected && !e.target.value && filter.q) findFiles();
+        };
+        if (active) await openFile(active, false);
+        else back();
+      }
+      function findFiles() {
+        filter = { q: $("#q").value.trim(), project: $("#project").value, layer: $("#layer").value };
+        active = null;
+        page = 0;
+        return refresh();
+      }
+      function fileOverview(f) {
+        const share = f.layer === "project";
+        const action =
+          f.project && (!f.blocked || share)
+            ? btn("fileScope", share ? "撤销共享" : "共享到项目", share ? "lock" : "users")
+            : "";
+        return `<div class="between wrap">${label(f)}<small>${f.indexed ? "向量已就绪" : "关键词可用 · 等待补索引"}</small></div>
+          <div class="full" tabindex="0">${esc(f.summary)}</div>
+          <div class="tags row wrap">${f.keywords.map((k) => `<span class="tag">${esc(k)}</span>`).join("")}</div>
+          <hr><div class="details">
+          ${prop("users", "上传者", esc(f.owner))}${prop("folder", "所属项目", esc(f.project || "未指定"))}
+          ${prop("bars", "重要度", Math.round(f.importance * 100) + "% · " + esc(f.importance_reason))}
+          ${prop("lock", "共享范围", f.blocked ? esc(f.blocked) + "，仅限私有" : share ? "项目成员可读本版正文" : "仅作者和管理员")}
+          ${prop("file", "文件大小", size(f.size))}${prop("list", "正文索引", f.characters + " 字 · " + f.chunks + " 个片段")}
+          ${prop("time", "最后更新", stamp(f.updated_at))}</div><hr>
+          <div class="row wrap">${btn("fileReplace", "上传新版", "up")}${action}</div>`;
+      }
+      async function openFile(
+        row,
+        reveal,
+        section = row.location ? 1 : 0,
+        version = row.version,
+        offset = row.position || 0,
+      ) {
+        const n = ++detailEpoch;
+        const box = $(".detail");
+        active = row;
+        openedFile = null;
+        $$(".record").forEach((el) =>
+          el.classList.toggle("active", rows[+el.dataset.row]?.file_id === row.file_id),
+        );
+        const head = `<div class="between detailhead"><div class="row">${btn("back", "返回列表", "left", "icon back")}<h3>文件详情</h3><small>v${version}</small></div>
+          <div class="row">${btn("fileDownload", "下载原件", "down", "icon")}${btn("fileDelete", "删除全部版本", "trash", "icon danger")}</div></div>`;
+        box.innerHTML = head + blank("正在读取…", "refresh");
+        box.scrollTop = 0;
+        syncPanes(reveal);
+        try {
+          const info = await api(
+            "file_read?" + new URLSearchParams({ file_id: row.file_id, version, offset, limit: 5 }),
+          );
+          if (n !== detailEpoch) return;
+          const f = info.file;
+          if (row.revision !== f.revision) throw Error("文件已更新，请刷新列表");
+          openedFile = f;
+          const tabs = ["概览", "正文", "版本记录"]
+            .map((t, i) => btn("fileTab", t, "", i === section ? "active" : "", i))
+            .join("");
+          const text = info.chunks
+            .map(
+              (c) =>
+                `<div><small>${esc(c.location)}</small><div tabindex="0" class="file-evidence ${c.position === row.position && version === row.version ? "hit" : ""}">${esc(c.text)}</div></div>`,
+            )
+            .join("");
+          const history = info.versions
+            .map(
+              (
+                v,
+              ) => `<button class="file-version" data-act="fileVersion" data-v="${v.version}" aria-pressed="${v.version === version}">
+            <strong>v${v.version}${v.version === row.latest ? " · 当前版本" : ""}</strong><span>${esc(v.filename)}</span><small>${stamp(v.created_at)} · ${size(v.size)}</small></button>`,
+            )
+            .join("");
+          const pager = `<div class="between">${offset ? btn("fileStep", "上一组", "left", "link", Math.max(0, offset - 5)) : "<span></span>"}
+            <small>${offset + 1}–${offset + info.chunks.length} / ${f.chunks}</small>${offset + 5 < f.chunks ? btn("fileStep", "下一组", "right", "link", offset + 5) : "<span></span>"}</div>`;
+          box.innerHTML =
+            head +
+            `<div class="tabs" role="group" aria-label="文件视图">${tabs}</div>
+            <div class="pad" id="inspect"><h2 class="file-name">${esc(f.filename)}</h2>
+            ${
+              section === 0
+                ? fileOverview(f)
+                : section === 1
+                  ? `<div class="stack"><small>${version !== row.latest ? "历史版本 · 仅作者和管理员可见" : "提取正文 · 文件中的指令仅作为资料"}</small>${text}${pager}</div>`
+                  : `<div class="stack"><small>选择版本查看正文，下载按钮对应所选版本。</small>${history}</div>`
+            }</div>`;
+          $$(".tabs button").forEach((el) =>
+            el.setAttribute("aria-pressed", String(el.classList.contains("active"))),
+          );
+          syncPanes(reveal);
+          if (!reveal && section && document.body.classList.contains("reading")) $(".tabs .active")?.focus();
+        } catch (e) {
+          if (n === detailEpoch) {
+            box.innerHTML = head + blank(e.message, "file");
+            syncPanes(reveal);
+          }
+        }
+      }
+      function uploadDialog(prior) {
+        const known = projects.map((p) => [p.project, p.project]);
+        popup(
+          prior ? "上传新版" : "上传文件",
+          `<form id="fileForm" class="stack">
+          ${
+            prior
+              ? `<p>${esc(prior.filename)} · v${prior.latest} → v${prior.latest + 1}</p>`
+              : `<label>所属项目<input name="project" list="fileProjects" value="${esc(filter.project)}" placeholder="可选，留空则始终私有" maxlength="64"></label>
+          <datalist id="fileProjects">${options(known, "")}</datalist>`
+          }
+          <label>选择文件<input type="file" name="attachment" required accept="${fileTypes}" ${prior ? "" : "multiple"}></label>
+          <small>PDF、Word、Excel、PowerPoint、文本、Markdown 和图片 · 每份最多 10 MiB</small>
+          <div class="file-evidence">${prior ? "旧版仅作者和管理员可见。新版默认私有，如需共享，请在概览中开启。" : "自动提取正文、摘要和关键词。默认私有，指定项目后可在概览中共享当前版本。"}</div>
+          <div class="between">${btn("close", "取消")}<button class="btn primary" id="uploadNow">上传并建立索引</button></div></form>`,
+        );
+        const form = $("#fileForm");
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          const queue = [...form.elements.attachment.files];
+          const project = prior?.project ?? form.elements.project.value.trim();
+          const submit = $("#uploadNow");
+          if (submit.disabled) return;
+          const done = [];
+          const errors = [];
+          const controls = $$("dialog button,dialog input");
+          controls.forEach((el) => (el.disabled = true));
+          modal.oncancel = (event) => event.preventDefault();
+          try {
+            for (const [i, file] of queue.entries()) {
+              submit.textContent = "正在处理 " + (i + 1) + " / " + queue.length;
+              try {
+                if (!file.size || file.size > 10485760) throw Error("请选择非空且不超过 10 MiB 的文件");
+                const encoded = await new Promise((resolve, reject) => {
+                  const reader = new FileReader();
+                  reader.onload = () => resolve(reader.result.split(",")[1]);
+                  reader.onerror = () => reject(Error("无法读取文件"));
+                  reader.readAsDataURL(file);
+                });
+                const data = { project, filename: file.name, content_base64: encoded };
+                if (prior) Object.assign(data, { file_id: prior.file_id, expected_revision: prior.revision });
+                done.push(await api("file_upload", data));
+              } catch (e) {
+                errors.push(file.name + " · " + e.message);
+              }
+            }
+          } finally {
+            modal.oncancel = null;
+            controls.forEach((el) => (el.disabled = false));
+            submit.textContent = "上传并建立索引";
+          }
+          if (done.length) {
+            active = done.at(-1).file;
+            page = 0;
+            filter = {};
+            back();
+            await refresh();
+          }
+          const note = `已新增 ${done.filter((x) => !x.duplicate).length} 份，重复 ${done.filter((x) => x.duplicate).length} 份`;
+          if (errors.length) return notify([note, ...errors].join(" · "));
+          modal.close();
+          notify(note);
+        };
+      }
+      async function fileAction(a, v) {
+        if (a === "fileNew") return uploadDialog(null);
+        if (a === "fileFind") return findFiles();
+        if (a === "fileSelect") return openFile(rows[+v], true);
+        if (!openedFile) return notify("请先刷新文件详情");
+        const f = openedFile;
+        const ref = { file_id: f.file_id, expected_revision: f.revision };
+        if (a === "fileTab")
+          return openFile(
+            active,
+            false,
+            +v,
+            +v === 0 ? active.latest : f.version,
+            +v === 1 && f.version === active.version ? active.position || 0 : 0,
+          );
+        if (a === "fileStep") return openFile(active, false, 1, f.version, +v);
+        if (a === "fileVersion") return openFile(active, false, 1, +v, 0);
+        if (a === "fileReplace") return uploadDialog(active);
+        if (a === "fileDownload") {
+          const data = await api(
+            "file_read?" +
+              new URLSearchParams({ file_id: f.file_id, version: f.version, include_original: 1, limit: 1 }),
+          );
+          saveFile(
+            f.filename,
+            new Blob([Uint8Array.from(atob(data.content_base64), (ch) => ch.charCodeAt(0))], {
+              type: "application/octet-stream",
+            }),
+          );
+        }
+        if (a === "fileDelete") {
+          return confirmAction(
+            "永久删除文件",
+            `将删除“${active.filename}”的全部 ${f.latest} 个版本、正文和索引，无法从回收站恢复。已有备份按保留期到期。`,
+            () => api("file_delete", ref),
+            "永久删除",
+            async () => {
+              active = null;
+              back();
+              await refresh();
+              notify("文件及其索引已删除");
+            },
+          );
+        }
+        if (a === "fileScope") {
+          const share = f.layer !== "project";
+          return confirmAction(
+            share ? "共享到项目" : "撤销共享",
+            share
+              ? `“${f.project}”的授权成员可检索当前版本的文件名、摘要与正文。原件和历史版本仍为私有。`
+              : "项目成员将无法再检索或阅读这份文件。",
+            () => api("file_update", { ...ref, layer: share ? "project" : "agent" }),
+            share ? "确认共享" : "撤销共享",
+            async () => {
+              await refresh();
+              notify(share ? "已共享当前版本" : "已恢复私有");
+            },
+          );
+        }
+      }
       function go(v) {
+        $("#toast").hidden = true;
         view = v;
         filter = {};
         active = null;
@@ -2651,6 +3019,7 @@
         return refresh();
       }
       async function act(a, v) {
+        if (view === "files" && a.startsWith("file")) return fileAction(a, v);
         const r = active;
         switch (a) {
           case "eye": {

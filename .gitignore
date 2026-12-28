@@ -39,3 +39,7 @@ client.local.json
 hooks.json
 work/ui-review/
 node_modules/
+file-objects/
+_filedeps/
+pre-files53/
+*.objects/

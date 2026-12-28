@@ -23,6 +23,9 @@ LOGGER = logging.getLogger("memory.service")
 MAX_BODY = 256 * 1024
 MAX_IMPORT = 32 * 1024 * 1024
 POST = {
+    "file_upload",
+    "file_update",
+    "file_delete",
     "session_start",
     "session_poll",
     "task_complete",
@@ -122,14 +125,24 @@ class MemoryHandler(BaseHTTPRequestHandler):
         op = path[8:]
         if method == "POST":
             size = int(self.headers.get("Content-Length", "0"))
+            maximum = MAX_IMPORT if op == "import" and user.admin else MAX_BODY
+            if op in ("file_upload", "mcp") and not user.reader:
+                maximum = 14 * 1024 * 1024
             require(
-                0 < size <= (MAX_IMPORT if op == "import" and user.admin else MAX_BODY),
+                0 < size <= maximum,
                 "请求体过大或为空",
                 413,
             )
             d = json.loads(self.rfile.read(size))
             require(isinstance(d, dict))
             if op == "mcp":
+                if size > MAX_BODY:
+                    require(
+                        d.get("method") == "tools/call"
+                        and d.get("params", {}).get("name") == "memory_file_upload",
+                        "请求体过大",
+                        413,
+                    )
                 return self.mcp(user, d)
         else:
             d = {k: v[0] for k, v in parse_qs(parsed.query).items()}

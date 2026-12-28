@@ -21,7 +21,7 @@ EVENTS = {
     "Stop": "task_complete",
     "SessionEnd": "session_end",
 }
-MAX_EVENT = 1024 * 1024
+MAX_EVENT = 14 * 1024 * 1024
 MAX_REPLY = 128 * 1024
 CONTEXT_BUDGET = 2400
 
@@ -49,7 +49,7 @@ def request(config: dict, op: str, body: dict) -> dict:
         or url.path.rstrip("/") != "/memory"
         or url.query
         or url.fragment
-        or op not in EVENTS.values()
+        or (op not in EVENTS.values() and op != "file_upload")
     ):
         raise ValueError("服务地址不合法")
     headers = {
@@ -57,7 +57,9 @@ def request(config: dict, op: str, body: dict) -> dict:
         "Authorization": "Bearer " + credential(config["key_env"]),
     }
     conn = http.client.HTTPSConnection(
-        url.hostname, url.port or 443, timeout=1.7 if op == "session_end" else 4
+        url.hostname,
+        url.port or 443,
+        timeout=120 if op == "file_upload" else 1.7 if op == "session_end" else 4,
     )
     try:
         conn.request("POST", "/memory/" + op, json.dumps(body, ensure_ascii=False).encode(), headers)
@@ -121,6 +123,30 @@ def context_for(event: str, response: dict) -> dict:
     }
 
 
+def capture_attachments(data, config, project, post):
+    """仅接收已授权宿主随事件提供的附件字节，不读取提示词、附件路径、网址或工作目录。"""
+    items = data.get("memory_attachments")
+    if config.get("capture_attachments") is not True or not isinstance(items, list):
+        return
+    for item in items[:8]:
+        if not isinstance(item, dict) or not all(
+            isinstance(item.get(key), str) and item[key] for key in ("filename", "content_base64")
+        ):
+            continue
+        payload = {
+            "project": project,
+            "filename": item["filename"],
+            "content_base64": item["content_base64"],
+        }
+        if item.get("source_id"):
+            payload["source_id"] = item["source_id"]
+        try:
+            post(config, "file_upload", payload)
+        except (OSError, http.client.HTTPException, ValueError, RuntimeError) as error:
+            # 单个附件异常不能影响其余附件和宿主原有的会话事件。
+            print("attachment skipped:", type(error).__name__, file=sys.stderr)
+
+
 def handle(data: dict, config: dict, post=request) -> dict:
     """只上传必要的项目名、真实标识与筛选后的成果。问题、工具记录和本地路径均不上传。"""
     event = data.get("hook_event_name")
@@ -131,6 +157,8 @@ def handle(data: dict, config: dict, post=request) -> dict:
     if not project:
         return {}
     body = {"project": project, "session_id": sid}
+    if event in ("UserPromptSubmit", "Stop"):
+        capture_attachments(data, config, project, post)
     if event == "Stop":
         turn = data.get("turn_id")
         summary = summarize(data.get("last_assistant_message"))

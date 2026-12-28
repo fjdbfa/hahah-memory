@@ -2,6 +2,7 @@
 
 import os
 import re
+import shutil
 import sqlite3
 import uuid
 from contextlib import closing
@@ -12,6 +13,7 @@ import memory_jobs as jobs
 
 from .access import ACTIVE
 from .errors import require
+from .file_store import backup_objects
 from .records import VERSIONED, digest, scope_id
 
 
@@ -176,7 +178,11 @@ def backup(base, db):
             src.backup(dst)
             dst.execute("PRAGMA journal_mode=DELETE")
             require(dst.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "备份校验失败")
+        backup_objects(base, temp, target)
         os.replace(temp, target)
         for f in sorted(folder.glob("v5-????-??-??.db"))[:-14]:
             if re.fullmatch(r"v5-\d{4}-\d\d-\d\d\.db", f.name) and not f.is_symlink():
                 f.unlink()
+                objects = f.with_suffix(".objects")
+                if objects.is_dir() and not objects.is_symlink():
+                    shutil.rmtree(objects)

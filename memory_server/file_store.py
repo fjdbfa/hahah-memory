@@ -1,0 +1,147 @@
+"""文件版本、私有原件和分块索引。原件按内容寻址，授权只按逻辑文件判断。"""
+
+import hashlib
+import os
+import re
+import shutil
+import tempfile
+import threading
+import uuid
+from contextlib import closing
+from pathlib import Path
+
+from .errors import require
+
+OBJECTS_LOCK = threading.RLock()
+
+
+def initialize(c):
+    """增量建表，不修改普通记忆、版本历史或原有迁移编号。"""
+    with c:
+        c.executescript("""
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS files(
+            file_id TEXT PRIMARY KEY, owner TEXT NOT NULL, project TEXT NOT NULL,
+            layer TEXT NOT NULL CHECK(layer IN ('agent','project')),
+            latest INTEGER NOT NULL, revision TEXT NOT NULL, updated_at INTEGER NOT NULL,
+            source_key TEXT, UNIQUE(owner, project, source_key));
+        CREATE INDEX IF NOT EXISTS files_scope ON files(project,layer,owner,updated_at);
+        CREATE TABLE IF NOT EXISTS file_versions(
+            file_id TEXT NOT NULL REFERENCES files ON DELETE CASCADE, version INTEGER NOT NULL,
+            filename TEXT NOT NULL, sha256 TEXT NOT NULL, size INTEGER NOT NULL, created_at INTEGER NOT NULL,
+            summary TEXT NOT NULL, keywords TEXT NOT NULL, blocked TEXT NOT NULL, importance REAL NOT NULL,
+            importance_reason TEXT NOT NULL, chunks INTEGER NOT NULL, characters INTEGER NOT NULL,
+            PRIMARY KEY(file_id,version));
+        CREATE INDEX IF NOT EXISTS file_hash ON file_versions(sha256);
+        CREATE TABLE IF NOT EXISTS file_chunks(
+            file_id TEXT NOT NULL, version INTEGER NOT NULL, position INTEGER NOT NULL,
+            location TEXT NOT NULL, text TEXT NOT NULL, vector BLOB,
+            PRIMARY KEY(file_id,version,position),
+            FOREIGN KEY(file_id,version) REFERENCES file_versions ON DELETE CASCADE);
+        CREATE INDEX IF NOT EXISTS file_pending ON file_chunks(file_id,version) WHERE vector IS NULL;
+        COMMIT;
+        """)
+
+
+def folder(base):
+    root = base / "file-objects"
+    require(not root.is_symlink(), "原件目录无效", 500)
+    root.mkdir(mode=0o700, exist_ok=True)
+    return root
+
+
+def path_for(base, digest):
+    """永不接受来自请求的原件路径。"""
+    require(re.fullmatch("[0-9a-f]{64}", digest), "原件标识无效", 500)
+    path = folder(base) / digest
+    require(not path.is_symlink(), "原件路径无效", 500)
+    return path
+
+
+def original(base, digest):
+    path = path_for(base, digest)
+    require(path.is_file(), "原件缺失，请检查备份", 503)
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == digest, "原件校验失败", 503)
+    return raw
+
+
+def put(base, digest, raw):
+    """原子落盘后才允许提交数据库，内容相同的逻辑文件共享不可变原件。"""
+    path = path_for(base, digest)
+    if path.exists():
+        original(base, digest)
+        return
+    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".pending", delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        except Exception:
+            tmp.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def collect(c, base, hashes=None):
+    """删除最后一个引用后才回收原件。每日补偿清理中途退出留下的孤立对象。"""
+    with OBJECTS_LOCK:
+        if hashes is None:
+            hashes = [p.name for p in folder(base).iterdir() if re.fullmatch("[0-9a-f]{64}", p.name)]
+        for digest in hashes:
+            if not c.execute("SELECT 1 FROM file_versions WHERE sha256=? LIMIT 1", (digest,)).fetchone():
+                path_for(base, digest).unlink(missing_ok=True)
+
+
+def backup_objects(base, snapshot, final):
+    """给每日数据库快照配套保存原件。使用同盘硬链接，跨盘时复制。"""
+    import sqlite3
+
+    target = final.with_suffix(".objects")
+    if target.is_dir() and not target.is_symlink() and not final.exists():
+        shutil.rmtree(target)
+    with closing(sqlite3.connect(snapshot.as_uri() + "?mode=ro&immutable=1", uri=True)) as c:
+        if not c.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_versions'"
+        ).fetchone():
+            return
+        hashes = [r[0] for r in c.execute("SELECT DISTINCT sha256 FROM file_versions")]
+    if not hashes:
+        return
+    pending = target.parent / (uuid.uuid4().hex + ".pending")
+    pending.mkdir(mode=0o700)
+    try:
+        for digest in hashes:
+            src = path_for(base, digest)
+            try:
+                os.link(src, pending / digest)
+            except OSError:
+                shutil.copyfile(src, pending / digest)
+        os.replace(pending, target)
+    finally:
+        if pending.exists():
+            shutil.rmtree(pending)
+
+
+def backfill(db, encoder):
+    """向量服务恢复后按批补索引，版本可能在推理期间被删除。"""
+    with closing(db()) as c:
+        while True:
+            rows = c.execute(
+                "SELECT file_id,version,position,text FROM file_chunks WHERE vector IS NULL LIMIT 16"
+            ).fetchall()
+            if not rows:
+                break
+            vectors = encoder.embed([row["text"] for row in rows])
+            if not vectors:
+                break
+            with c:
+                c.executemany(
+                    """UPDATE file_chunks SET vector=? WHERE file_id=? AND version=?
+                    AND position=? AND vector IS NULL""",
+                    [(v, *r[:3]) for r, v in zip(rows, vectors, strict=True)],
+                )

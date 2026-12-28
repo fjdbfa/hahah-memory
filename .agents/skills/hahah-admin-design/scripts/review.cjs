@@ -68,7 +68,8 @@ let rows = Array.from({ length: 13 }, (_, i) => {
       importance: 0.5,
       importance_reason: "一般记录",
       layer: layer === "public" ? "agent" : layer,
-      scope_reason: layer === "public" ? "涉及个人偏好" : layer === "agent" ? "保持作者私有" : "限当前授权项目",
+      scope_reason:
+        layer === "public" ? "涉及个人偏好" : layer === "agent" ? "保持作者私有" : "限当前授权项目",
     },
   };
 });
@@ -99,7 +100,7 @@ const fixtures = {
   },
   stats: {
     identity: "admin",
-    version: "5.2.0",
+    version: "5.3.0",
     vector_ready: true,
     vectors: 92,
     total: 92,
@@ -129,6 +130,61 @@ const fixtures = {
   update: { memory: rows[0] },
   write: { memory: rows[0] },
 };
+// 文件样本只用于本地交互检查，所有二进制内容均为合成数据。
+const sampleFile = {
+  file_id: "demo",
+  project: "shared-memory",
+  owner: "Codex",
+  version: 2,
+  latest: 2,
+  revision: "rev2",
+  layer: "agent",
+  filename: "共享记忆服务上线检查表.pdf",
+  importance: 0.7,
+  importance_reason: "已完成项目里程碑",
+  indexed: true,
+  keywords: ["上线检查", "数据库", "回滚"],
+  size: 1580000,
+  characters: 3254,
+  chunks: 12,
+  summary: "发布前核对数据库备份与恢复步骤。发布后检查索引状态，并验证同一项目中不同 Agent 的可见范围。",
+  updated_at: now - 900,
+  created_at: now - 1800,
+};
+let documents = [
+  sampleFile,
+  {
+    ...sampleFile,
+    file_id: "brief",
+    filename: "设计评审纪要.docx",
+    layer: "project",
+    owner: "Muse",
+    project: "design-system",
+    summary: "移动端采用单栏阅读。用户返回列表后保留选择、搜索词和阅读位置。",
+    size: 85722,
+    updated_at: now - 10800,
+  },
+  {
+    ...sampleFile,
+    file_id: "table",
+    filename: "检索质量评估.xlsx",
+    layer: "project",
+    owner: "Writer",
+    summary: "对比关键词检索和语义检索在项目交接、规则变更、来源定位等场景中的召回表现。",
+    size: 238992,
+    updated_at: now - 23400,
+  },
+  {
+    ...sampleFile,
+    file_id: "private",
+    filename: "项目会议白板.png",
+    blocked: "疑似含敏感值",
+    project: "research",
+    size: 880022,
+    summary: "疑似含敏感信息，已隐藏摘要与关键词。",
+    updated_at: now - 89900,
+  },
+];
 (async () => {
   const browser = await chromium.launch({
     ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}),
@@ -154,6 +210,48 @@ const fixtures = {
       requests.push(op);
       if (op === "write" || op === "update") saved = route.request().postDataJSON();
       let result = fixtures[op] || {};
+      if (op.startsWith("file_")) {
+        const body =
+          route.request().method() === "POST" ? route.request().postDataJSON() : Object.fromEntries(params);
+        const f = documents.find((x) => x.file_id === body.file_id);
+        if (op === "file_list" || op === "file_search") {
+          const docs = documents
+            .filter((x) => !body.layer || body.layer === x.layer)
+            .map((x) =>
+              body.q ? { ...x, excerpt: "备份后验证", location: "第 3 页", match: "正文", position: 2 } : x,
+            );
+          result = { files: docs, total: docs.length };
+        } else if (op === "file_upload") {
+          assert(body.content_base64 && body.filename);
+          const next = {
+            ...sampleFile,
+            file_id: f?.file_id || "added",
+            filename: body.filename,
+            latest: f ? f.latest + 1 : 1,
+            version: f ? f.latest + 1 : 1,
+            revision: "newrev",
+            project: body.project,
+          };
+          documents = [next, ...documents.filter((x) => x !== f)];
+          result = { file: next };
+        } else if (op === "file_read") {
+          const start = Number(body.offset || 0);
+          result = {
+            file: { ...f, version: Number(body.version) },
+            content_base64: "YQ==",
+            versions: [f, { ...f, version: 1 }],
+            chunks: Array.from({ length: 5 }, (_, j) => ({
+              position: j + start,
+              location: "第 " + (1 + j + start) + " 页",
+              text: "备份后验证数据库完整性。<script>不可执行</script>",
+            })),
+          };
+        } else {
+          assert(f && f.revision === body.expected_revision);
+          if (op === "file_update") f.layer = body.layer;
+          if (op === "file_delete") documents = documents.filter((x) => x !== f);
+        }
+      }
       if (op === "delete") {
         const { id, expected_revision } = route.request().postDataJSON();
         const item = rows.find((row) => row.id === id);
@@ -426,16 +524,20 @@ const fixtures = {
     await setWidth(1200);
     await checkWidth("long desktop");
     // 原值与建议并列显示，刷新不得触发保存。窄屏验证同时存在两个建议标签的布局。
-    rows = [{
-      ...originalRows[0],
-      content: "已记录用户偏好，回复尽量简洁。",
-      importance: 0.5,
-      pinned: false,
-      assessment: {
-        layer: "agent", scope_reason: "涉及个人偏好",
-        importance: 0.85, importance_reason: "个人偏好",
+    rows = [
+      {
+        ...originalRows[0],
+        content: "已记录用户偏好，回复尽量简洁。",
+        importance: 0.5,
+        pinned: false,
+        assessment: {
+          layer: "agent",
+          scope_reason: "涉及个人偏好",
+          importance: 0.85,
+          importance_reason: "个人偏好",
+        },
       },
-    }];
+    ];
     const since = requests.length;
     await click("refresh");
     await p.waitForSelector(".record .pill:text('建议私有')");
@@ -490,6 +592,63 @@ const fixtures = {
     assert.equal(await p.inputValue("#q"), "项目");
     assert((await p.innerText("#toast")).includes("其余未删除"));
     console.log("inline deletion, pagination, partial failure and search preservation OK");
+    await setWidth(1440);
+    await click("view", "files");
+    await p.waitForSelector(".file-name");
+    await p.locator("#toast").waitFor({ state: "hidden" });
+    await shot("files");
+    await click("theme");
+    await shot("files-dark");
+    await click("theme");
+    for (const w of widths) {
+      await setWidth(w);
+      await checkWidth("file list " + w);
+      if (w === 390) await shot("files-mobile");
+      if (w < 992) {
+        await click("fileSelect", 0);
+        await p.waitForSelector(".file-name");
+        await checkWidth("file details " + w);
+        if (w === 390) await shot("files-detail");
+        await click("back");
+      }
+    }
+    await click("fileTab", 2);
+    await click("fileVersion", 1);
+    await p.waitForSelector(".file-evidence");
+    assert.equal(await p.locator(".file-evidence script").count(), 0);
+    const download = p.waitForEvent("download");
+    await click("fileDownload");
+    assert.equal((await download).suggestedFilename(), sampleFile.filename);
+    await click("fileTab", 0);
+    await click("fileScope");
+    await p.click("#ok");
+    await p.waitForSelector('[data-act="fileScope"][aria-label="撤销共享"]');
+    await p.fill("#q", "备份");
+    await p.press("#q", "Enter");
+    await p.waitForSelector(".file-evidence.hit");
+    await click("fileStep", 7);
+    await p.waitForSelector(".file-evidence");
+    await click("clear");
+    await p.waitForSelector(".file-name");
+    await click("fileNew");
+    await setWidth(320);
+    await checkWidth("file upload");
+    await p.setInputFiles("input[name=attachment]", {
+      name: "合成样本.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from("样本"),
+    });
+    await p.click("#uploadNow");
+    await p.waitForSelector("dialog", { state: "hidden" });
+    await click("fileSelect", 0);
+    await p.waitForSelector(".file-name");
+    assert.equal(await p.innerText(".file-name"), "合成样本.md");
+    await click("fileDelete");
+    await p.click("#ok");
+    await p.waitForSelector("dialog", { state: "hidden" });
+    await p.waitForSelector(".file-record");
+    assert.equal(documents.length, 4);
+    console.log("file layouts, untrusted preview, versions, download, sharing, search, upload, deletion OK");
     assert(!errors.length);
     assert(requests.includes("update") && requests.includes("write") && requests.includes("search"));
     console.log("passed");

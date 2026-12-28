@@ -1,4 +1,4 @@
-"""Hahah Memory V5.2 启动入口。绑定运行环境、协议处理器和后台任务。"""
+"""Hahah Memory V5.3 启动入口。绑定运行环境、协议处理器和后台任务。"""
 
 import json
 import logging
@@ -18,6 +18,8 @@ from memory_server import (
     VERSION,
     access,
     admin,
+    file_store,
+    files,
     queries,
     storage,
     transfer,
@@ -73,14 +75,20 @@ def db():
 
 def migrate():
     storage.migrate(db)
+    with closing(db()) as c:
+        file_store.initialize(c)
 
 
 def backup():
-    storage.backup(BASE, db)
+    with file_store.OBJECTS_LOCK:
+        storage.backup(BASE, db)
+        with closing(db()) as c:
+            file_store.collect(c, BASE)
 
 
 def backfill():
     storage.backfill(db, encoder.encode)
+    file_store.backfill(db, encoder)
 
 
 def identity(token):
@@ -208,6 +216,8 @@ def dispatch(user, op, d):
     with closing(db()) as c:
         if op in ("session_start", "session_poll", "task_complete", "session_end", "changes"):
             return lifecycle(c, user, op, d)
+        if op.startswith("file_"):
+            return files.dispatch(c, user, op, d, encoder, BASE)
         if op == "search":
             return queries.search(c, user, d, encoder, MAX_DISTANCE)
         if op in ("list", "context"):

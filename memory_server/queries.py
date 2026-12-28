@@ -6,7 +6,7 @@ import time
 import memory_jobs as jobs
 import memory_policy as policy
 
-from . import VERSION
+from . import VERSION, files
 from .access import ACTIVE
 from .encoder import MODEL_NAME
 from .errors import require
@@ -148,8 +148,15 @@ def search(c, user, d, encoder, max_distance):
                 "UPDATE memories SET access_count=access_count+1,last_accessed_at=unixepoch() WHERE id=? AND generation=?",
                 [(x["id"], x["generation"]) for x in out],
             )
+    # 受预算或标签约束的旧调用保持原样，普通检索附带至多三份文件证据。
+    evidence = []
+    if not budget and not d.get("tag") and d.get("layer") in (None, "", "agent", "project"):
+        evidence = files.search(c, user, dict(d, limit=min(3, limit), offset=0), encoder, query_vectors)[
+            "files"
+        ]
     return {
         "ok": True,
+        "file_matches": evidence,
         "count": len(out),
         "vector_ready": encoder.ready.is_set(),
         "memories": encoder.admin_assessments(user, out),

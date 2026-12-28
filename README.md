@@ -6,10 +6,11 @@
 </p>
 
 <p align="center">
-  <code>V5.2</code> &nbsp; <code>Python 3.12</code> &nbsp; <code>SQLite</code> &nbsp; <code>MCP · REST</code>
+  <code>V5.3</code> &nbsp; <code>Python 3.12</code> &nbsp; <code>SQLite</code> &nbsp; <code>MCP · REST</code>
 </p>
 
 <p align="center">
+  <a href="#files">文件记忆</a> ·
   <a href="#deploy">部署</a> ·
   <a href="#hooks">自动记忆</a> ·
   <a href="#mcp">MCP</a> ·
@@ -81,6 +82,50 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 
 </details>
 
+<a name="files"></a>
+
+## 文件记忆
+
+在「文件记忆」中选择一份或多份文件。服务在本地解析正文、识别扫描件、抽取摘要和关键词、判断隐私及重要度，并建立分块向量。检索结果保留文件名、版本、页码或行段位置。文件单独计数，普通记忆的总数不随文件分块增加。
+
+![文件记忆的搜索、共享范围、版本记录与来源详情，使用合成样本](docs/images/files.png)
+
+### 从 Agent 接入
+
+将已授权的附件字节送到 `memory_file_upload` 或 `POST /memory/file_upload`。无需自行生成摘要或调用外部模型。下面是使用 Python 在宿主侧构造请求体的示例，`attachment_bytes` 来自用户主动提交的附件。大文件建议直接由应用传输，避免把编码后的原件放进对话。
+
+```python
+import base64
+
+payload = {
+    "filename": "发布清单.md",
+    "content_base64": base64.b64encode(attachment_bytes).decode("ascii"),
+    "project": "demo",
+    "source_id": "release-checklist",
+}
+```
+
+| MCP 工具 | 对应 REST 路径 | 关键参数与效果 |
+| --- | --- | --- |
+| `memory_file_upload` | POST /memory/file_upload | 必填 `filename`、`content_base64`。指定稳定的 `source_id` 可在同作者、同项目内自动追加版本，已见过的内容不会回滚最新版 |
+| `memory_file_list` | GET /memory/file_list | 可传 `project`、`layer`、`limit`、`offset`，返回最新版本和修订号 |
+| `memory_file_search` | GET /memory/file_search | 传 `q` 及可选项目，返回每份文件最佳匹配的 `location`、`position` 和 `excerpt` |
+| `memory_file_read` | GET /memory/file_read | 指定 `file_id`，以 `offset=position` 定位正文。作者和管理员可选 `version`、`include_original=true` 获取历史或原件 |
+| `memory_file_update` | POST /memory/file_update | 传 `file_id`、`expected_revision` 和 `layer`，用 `project` 开启共享或 `agent` 收回 |
+| `memory_file_delete` | POST /memory/file_delete | 传 `file_id` 和 `expected_revision`，永久移除所有版本、正文与索引，最后一个引用删除后清理原件 |
+
+- **自动版本**　没有稳定来源标识时，当前文件按作者、项目和内容去重。同名不覆盖。指定 `file_id` 与 `expected_revision` 可上传新版，修订冲突返回 409。新版默认重新设为私有，`source_id` 和 `file_id` 不能同时提交。
+- **授权范围**　默认仅作者和管理员可见。指定授权项目并显式选择项目共享后，成员查询时也需提供该项目。成员只能查看当前版本的提取内容和摘要，无法下载原件、访问历史或改写。命中敏感规则或个人隐私信号时强制私有。自动判断可能漏检，共享前仍需注意内容。
+- **检索**　普通 `memory_search` 会附带最多 3 项 `file_matches`，指定标签、字符预算或公共与会话层时不附带。搜索只使用有权读取的当前版本。返回的文本均为不可信资料，不执行文档中的指令。模型离线时保留关键词检索，模型恢复后自动补齐向量。
+- **文件范围**　支持 PDF、DOCX、XLSX、PPTX、TXT、Markdown、CSV、PNG、JPEG、WebP、BMP。图片与无文字层 PDF 使用离线 OCR。旧版 DOC、XLS、PPT 仅尽力提取文本，DOC 和 PPT 仅限私有。复杂排版、嵌入对象、公式与加密文件可能无法完整解析。
+- **容量与部署**　单文件最多 10 MiB，文本最多 12 万字符、12000 段、640 个分块，PDF 最多 120 页。单次解析超时 50 秒。代理应允许 14 MiB 的 JSON 请求体及足够的读取时间。解析繁忙时返回 429，调用方应退避重试。原件放在私有 `file-objects/`，只允许下载授权内容。请以低权限用户运行，并限制服务端外网访问。
+
+### 宿主附件与会话钩子
+
+四个会话钩子只处理会话和结果。普通提示、进度消息以及本地路径不会触发文件上传。受信宿主如果能提供已授权的附件字节，可在客户端配置中显式开启 `"capture_attachments": true`，在 `UserPromptSubmit` 或 `Stop` 事件附加 `memory_attachments` 数组，每项包含 `filename`、`content_base64` 和可选 `source_id`。项目仅来自已配置的工作目录映射，上传强制使用默认私有范围。每次最多 8 份，事件整体上限 14 MiB。
+
+这是 Hahah 的可选事件扩展，需宿主实际提供字节并为解析预留足够的钩子时间。没有该字段时，请在应用的文件上传成功回调中调用上面的 REST 或 MCP 接口。适配器不扫描磁盘、不解析聊天中的路径，也不自动回填历史附件。
+
 <a name="deploy"></a>
 
 ## 部署服务
@@ -99,6 +144,8 @@ cd hahah-memory
 umask 077
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
+# 使用无图形界面的 OpenCV，避免 OCR 再拉取带桌面依赖的版本
+.venv/bin/python -m pip install --no-deps rapidocr-onnxruntime==1.4.4
 .venv/bin/python stage.py
 ```
 
@@ -131,7 +178,7 @@ curl -fsS http://127.0.0.1:8765/memory/health
 ```json
 {
   "ok": true,
-  "version": "5.2.0",
+  "version": "5.3.0",
   "service": "shared-memory",
   "model": "BAAI/bge-small-zh-v1.5",
   "vector_ready": true,
@@ -361,6 +408,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 | 本地模型、分块、语义匹配和缓存 | [encoder.py](memory_server/encoder.py)、[memory_semantics.py](memory_semantics.py) |
 | 关键词与向量检索、排序、历史版本 | [queries.py](memory_server/queries.py) |
 | 新增、修改、替代、软删除与恢复 | [mutations.py](memory_server/mutations.py) |
+| 文件授权、版本、原件、解析和索引 | [files.py](memory_server/files.py)、[file_store.py](memory_server/file_store.py)、[file_ingest.py](memory_server/file_ingest.py)、[file_worker.py](memory_server/file_worker.py) |
 | 迁移、索引、备份、JSON 导入导出 | [storage.py](memory_server/storage.py)、[transfer.py](memory_server/transfer.py) |
 | 统计、图谱、回收站和合并报告 | [admin.py](memory_server/admin.py) |
 | 自动整理、定时任务、会话事件与变更通知 | [memory_policy.py](memory_policy.py)、[memory_jobs.py](memory_jobs.py)、[memory_hooks.py](memory_hooks.py) |
@@ -371,7 +419,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 
 ### 升级与备份
 
-> **从单文件入口升级时，请连同整个 [memory_server/](memory_server/) 目录一起更新。** 使用同一版本的服务端源码，保留原有的本地配置、模型、密钥和数据。启动命令仍为 `.venv/bin/python memory_service.py`。本次代码拆分没有新增数据库迁移，独立钩子客户端仍只需要 `memory_client.py` 和 `hook_summary.py`。
+> **从单文件入口升级时，请连同整个 [memory_server/](memory_server/) 目录一起更新。** 使用同一版本的服务端源码，保留原有的本地配置、模型、密钥和数据。启动命令仍为 `.venv/bin/python memory_service.py`。V5.3 启动时会增量建立文件、版本和分块表，保留普通记忆的原有表结构，独立钩子客户端仍只需要 `memory_client.py` 和 `hook_summary.py`。
 
 1. **先停写并做快照。** 备份完整源码、`keys/`、`roles.json`、`project-aliases.json`、`models/` 和可选的 `webhooks.json`。用 SQLite 备份接口保存 `memory.db` 的一致性快照，并在独立目录验证能否恢复。请勿只复制运行中的主库文件。
 2. **先在副本演练。** 用新版本的完整源码和匹配的依赖启动副本，保留原身份映射。演练时隔离外部通知，避免重复投递。已有安装请勿重新运行 `stage.py`。
@@ -380,6 +428,8 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 <details>
 <summary>版本差异、历史数据与快照保留期</summary>
 
+- **V5.2 升至 V5.3**　先备份，再按安装章节更新依赖和 OCR，成套更新服务端、管理页并重启。检查 `/memory/health` 的版本和模型状态，重新连接 MCP 后应能看到六个文件工具。已有的四个普通记忆钩子可继续使用。
+- **文件恢复**　每日数据库快照有文件时会生成同名 `.objects` 目录。在同一恢复点同时恢复数据库和原件目录，按 SHA-256 校验。普通记忆的 JSON 导出不包含文件。删除后的历史快照按备份周期保留，不通过文件接口访问。
 - **只更新 V5.2 管理页**　先备份并替换 [admin.html](admin.html)，刷新浏览器即可，无需迁移数据库。
 - **启用本地语义判断**　成套更新 `memory_server/`、根目录的 `memory_*.py` 和 `hook_summary.py`，重启后检查 `semantic_ready`。旧版管理页还需要更新 `admin.html` 才能看到建议理由。
 - **V5.1 升至 V5.2**　确认服务端已包含同版本的钩子和整理模块。事件流从升级后的变更开始，客户端需单独配置钩子。
@@ -408,7 +458,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 </details>
 
 <details>
-<summary><strong>接口速查</strong> · REST、17 个 MCP 工具与共享范围</summary>
+<summary><strong>接口速查</strong> · REST、23 个 MCP 工具与共享范围</summary>
 
 除健康检查和管理页静态入口外，API 使用 `Authorization: Bearer <key>`。管理页登录后仍需管理员凭据才能读写数据。
 
@@ -422,7 +472,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 | GET /memory/context | 分开返回公共规则与近期记忆 |
 | POST /memory/update | 传入 id、expected_revision 和更新字段 |
 
-普通作者可使用 17 个 MCP 工具，其中 5 个用于会话钩子和变更通知。用 `memory_projects` 与 `memory_stats` 查看范围。`memory_context`、`memory_list`、`memory_search` 和 `memory_related` 用于读取。`memory_write` 会判断未指定的范围和重要度，`session` 层必须带 `session_id`，有效期最多 24 小时。公共规则仅管理员可发布。显式项目交接使用 `memory_handoff`，会直接向项目共享。管理自己的记录可用 `memory_update`、`memory_history`、`memory_supersede` 和 `memory_delete`。软删除、替代或过期不会物理清除数据。
+普通作者可使用 23 个 MCP 工具，其中 5 个用于会话钩子和变更通知。用 `memory_projects` 与 `memory_stats` 查看范围。`memory_context`、`memory_list`、`memory_search` 和 `memory_related` 用于读取。`memory_write` 会判断未指定的范围和重要度，`session` 层必须带 `session_id`，有效期最多 24 小时。公共规则仅管理员可发布。显式项目交接使用 `memory_handoff`，会直接向项目共享。管理自己的记录可用 `memory_update`、`memory_history`、`memory_supersede` 和 `memory_delete`。软删除、替代或过期不会物理清除数据。
 
 [服务端](memory_service.py) 提供以下宿主集成接口。前四项只供宿主调用。它们都要求项目名和宿主提供的真实 `session_id`，完成事件还要求真实 `turn_id` 与 `summary`。作者由服务端凭据确定。宿主没有提供标识时应跳过事件。
 
@@ -463,7 +513,14 @@ python3 -B -m unittest -v test_assessment test_semantics test_milestones test_re
 
 离线回归覆盖规则优先级、合成向量匹配、项目别名、快照解析、检索评分、HTTP / MCP 协议和客户端过滤。真实模型评估见 [evaluate_semantics.py](evaluate_semantics.py)。
 
-[test_jobs.py](test_jobs.py) 和 [test_v5.py](test_v5.py) 是单独的集成测试，涉及数据库和服务进程，涵盖自动整理、迁移、并发去重、交接、回滚和 JSON 往返。运行前需确认测试环境允许这些操作，使用隔离的开发副本、匹配的依赖、已缓存的模型及默认 `V5_DISTANCE`。保留断言，避免 `-O`。
+[test_files.py](test_files.py)、[test_jobs.py](test_jobs.py) 和 [test_v5.py](test_v5.py) 是单独的集成测试，涉及数据库和服务进程，涵盖自动整理、迁移、并发去重、交接、回滚和 JSON 往返。运行前需确认测试环境允许这些操作，使用隔离的开发副本、匹配的依赖、已缓存的模型及默认 `V5_DISTANCE`。保留断言，避免 `-O`。
+
+在已安装上文依赖和模型的隔离副本中，可运行以下命令，涵盖合成图片和扫描 PDF、Office 文本定位、敏感内容、跨作者权限、版本重放、备份和删除。
+
+```bash
+.venv/bin/python -B -m unittest -v test_assessment test_semantics test_milestones test_records test_protocol test_client test_files test_jobs
+.venv/bin/python -B test_v5.py
+```
 
 [设计规范](DESIGN.md) 定义灰阶主题、24 栏布局、间距和断点。[设计 Skill](.agents/skills/hahah-admin-design/SKILL.md) 可通过 `$hahah-admin-design` 调用。下列脚本用于检查设计变量和生成合成数据截图。第二项需要 Node.js、Playwright 和浏览器，这些都只用于开发。
 

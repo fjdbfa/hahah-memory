@@ -13,6 +13,7 @@ from pathlib import Path
 
 import memory_service as m
 import stage
+import test_files
 
 
 def seed():
@@ -108,9 +109,10 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert req("stats")["total"] == 92
     req("stats", who="invalid", status=401)
     assert b"V5" in req("admin", who="invalid")
-    assert rpc("initialize")["serverInfo"]["version"] == "5.2.0"
-    assert len(rpc("tools/list")["tools"]) == 17
-    assert len(rpc("tools/list", who="legacy")["tools"]) == 7
+    assert rpc("initialize")["serverInfo"]["version"] == "5.3.0"
+    assert len(rpc("tools/list")["tools"]) == 23
+    assert len(rpc("tools/list", who="legacy")["tools"]) == 10
+    test_files.integration(tool, req)
     for p in ("analytics", "graph", "trash", "consolidation-report", "projects"):
         assert req(p)["ok"]
         if p not in ("projects",):
@@ -193,11 +195,17 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     print("PASS full JSON round trip including versions and tombstones", resp, flush=True)
     # 暂时关闭向量服务，验证新写入可通过关键词找到，恢复后补齐向量。
     m.encoder.ready.clear()
+    delayed = tool(
+        "file_upload", project="demo", **test_files.upload("offline.md", "模型恢复后索引会自动补齐")
+    )["file"]
+    assert not delayed["indexed"] and tool("file_search", q="自动补齐", project="demo")["total"] == 1
     fallback = tool("write", content="降级检索测试-portal", project="demo")["memory"]
     keyword = tool("search", q="降级检索测试", project="demo")
     assert not keyword["vector_ready"] and keyword["memories"][0]["id"] == fallback["id"]
     m.encoder.ready.set()
     m.backfill()
+    assert tool("file_read", file_id=delayed["file_id"])["file"]["indexed"]
+    tool("file_delete", file_id=delayed["file_id"], expected_revision=delayed["revision"])
     assert req("stats")["vectors"] == req("stats")["total"]
     req("organization", who="writer-a", status=403)
     req("organization-run", {}, who="writer-b", status=403)

@@ -99,7 +99,18 @@ class ProtocolTest(unittest.TestCase):
             reader,
             {
                 "memory_" + op
-                for op in ("changes", "stats", "projects", "search", "list", "context", "related")
+                for op in (
+                    "changes",
+                    "stats",
+                    "projects",
+                    "search",
+                    "list",
+                    "context",
+                    "related",
+                    "file_list",
+                    "file_read",
+                    "file_search",
+                )
             },
         )
         self.assertTrue(reader < writer)
