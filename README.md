@@ -124,7 +124,7 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 
 ### Windows 加密重试队列
 
-启用 `queue_summaries` 时，将 `summary_outbox.py` 和 `attachment_inbox.py` 与同一版本的 `memory_client.py`、`hook_summary.py` 放在受信客户端目录。队列使用当前 Windows 用户的 DPAPI 加密落盘，后台进程经现有 HTTPS 地址提交摘要。它只暂存已经筛选过的摘要负载。
+启用 `queue_summaries` 时，将 `summary_outbox.py` 和 `attachment_inbox.py` 与同一版本的 `memory_client.py`、`hook_summary.py` 放在受信客户端目录。队列使用当前 Windows 用户的 DPAPI 加密落盘，后台进程经配置的服务地址提交摘要。它只暂存已经筛选过的摘要负载。
 
 发送失败时会有限次数重试，后续钩子事件可再次启动投递。服务端保留同一会话轮次的归类计划，已成功写入的分组在重试时返回原记录号。超过一天或配置绑定已变化的待发任务在下次处理时保留为本机 `.failed` 文件，供排查。管理台展示已入库记忆和归类依据，队列状态在客户端目录的 `pending-summaries/` 查看。
 
@@ -289,7 +289,7 @@ journalctl --user -u hahah-memory.service -n 50
 
 ### 4. 给客户端提供 HTTPS 地址
 
-自动钩子只连接受信任的 HTTPS 服务。下面以 `memory.example.org` 为例，替换为你自己的域名。将域名指向服务器，配置有效证书，让反向代理保留 `/memory/` 路径和 `Authorization` 请求头。不要对外提供仓库目录或把 `8765` 暴露到公网。
+自动钩子默认使用 HTTPS。下面以 `memory.example.org` 为例，替换为你自己的域名。将域名指向服务器，配置有效证书，让反向代理保留 `/memory/` 路径和 `Authorization` 请求头。不要对外提供仓库目录或把 `8765` 暴露到公网。
 
 如果已安装 Caddy 且域名可签发证书，可将以下站点加入 Caddyfile，重载后由 [Caddy 反向代理](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) 转发请求。
 
@@ -306,6 +306,10 @@ memory.example.org {
 | 浏览器管理页 | `https://memory.example.org/memory/admin` | 管理员 |
 | 自动钩子的 `endpoint` | `https://memory.example.org/memory` | 项目作者 |
 | MCP 客户端的 `url` | `https://memory.example.org/memory/mcp` | 对应 Agent |
+
+从临时隧道迁移到托管平台分配的固定 HTTPS 地址时，先备份各客户端配置和加密待发队列，再验证新地址的 `/memory/health`。分别更新自动钩子的 `endpoint` 和各 Agent 的 MCP `url`。重新加载客户端后，按原有权限测试读取和写入，并确认管理页能自动显示新条目。所有依赖旧地址的客户端验证通过后，再关闭临时隧道。
+
+如果服务部署在可信网络中且只提供 HTTP，可以在钩子的 `client.local.json` 中设置 `"allow_http": true`，并把 `endpoint` 指向实际的 `http://…/memory`。该开关只影响钩子客户端，HTTP 会以明文传输凭据和摘要。管理页查看 Agent 密钥的 HTTPS 要求继续生效。
 
 <a name="hooks"></a>
 

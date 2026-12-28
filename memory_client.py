@@ -42,10 +42,11 @@ def credential(name: str) -> str:
 
 
 def request(config: dict, op: str, body: dict) -> dict:
-    """拒绝重定向和明文传输。命令钩子只连接本地用户固定的 HTTPS 服务端。"""
+    """只连接本机配置指定的服务。明确允许时可使用 HTTP，且始终拒绝重定向。"""
     url = urlsplit(config["endpoint"])
+    allowed_schemes = ("https", "http") if config.get("allow_http") is True else ("https",)
     if (
-        url.scheme != "https"
+        url.scheme not in allowed_schemes
         or not url.hostname
         or url.username is not None
         or url.path.rstrip("/") != "/memory"
@@ -58,9 +59,11 @@ def request(config: dict, op: str, body: dict) -> dict:
         "Content-Type": "application/json",
         "Authorization": "Bearer " + credential(config["key_env"]),
     }
-    conn = http.client.HTTPSConnection(
+    secure = url.scheme == "https"
+    connection = http.client.HTTPSConnection if secure else http.client.HTTPConnection
+    conn = connection(
         url.hostname,
-        url.port or 443,
+        url.port or (443 if secure else 80),
         timeout=120 if op == "file_upload" else 1.7 if op == "session_end" else 4,
     )
     try:

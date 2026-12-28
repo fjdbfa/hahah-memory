@@ -168,6 +168,29 @@ class AdapterTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 client.request({"endpoint": url}, "session_end", {})
 
+    def test_explicit_http_uses_configured_origin(self):
+        config = {
+            "endpoint": "http://example.invalid/memory",
+            "key_env": "fixture",
+            "allow_http": True,
+        }
+        with (
+            patch.object(client, "credential", return_value="fixture"),
+            patch.object(client.http.client, "HTTPConnection") as connect,
+        ):
+            response = connect.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            self.assertTrue(client.request(config, "task_complete", {})["ok"])
+            connect.assert_called_once_with("example.invalid", 80, timeout=4)
+            connect.return_value.request.assert_called_once_with(
+                "POST",
+                "/memory/task_complete",
+                b"{}",
+                {"Content-Type": "application/json", "Authorization": "Bearer fixture"},
+            )
+            connect.return_value.close.assert_called_once()
+
     def test_context_budget_and_poll(self):
         self.assertEqual({}, client.context_for("UserPromptSubmit", {"refreshed": False}))
         result = client.context_for(
