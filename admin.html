@@ -2385,6 +2385,39 @@
       function prop(icon, name, value) {
         return `<span class="legend">${ico(icon, 15)}${name}</span><div>${value}</div>`;
       }
+      function routeReason(record) {
+        if (record.tags?.includes("route-manual")) return "管理员已纠正归属";
+        if (record.tags?.includes("route-archived")) return "目标空间已归档，保存在私有个人记忆";
+        if (record.tags?.includes("route-vector")) return "按本地向量识别的项目主题归类";
+        if (record.tags?.includes("route-name")) return "摘要命中项目名称或别名";
+        if (record.tags?.includes("route-personal")) return "个人主题或项目归属不明确";
+        return "";
+      }
+      function moveMemory(record) {
+        const choices = [[personalProject, "个人记忆"], ...projectCards().map(p => [p.project, projectTitle(p.project)])]
+          .filter(([id]) => id !== record.project && !(id === kbProject && record.project === "95598"));
+        popup("移动记忆",
+          `<form id="moveMemory" class="stack"><label>目标空间<select name="project" required>${options(choices, "")}</select></label>
+           <p class="muted">移入其他空间后以作者私有保存。原项目成员的共享访问将收回。</p>
+           <div class="between">${btn("close", "取消")}<button type="submit" class="btn primary">移动</button></div></form>`);
+        const form = $("#moveMemory");
+        form.onsubmit = async (event) => {
+          event.preventDefault();
+          const submit = form.querySelector('[type="submit"]');
+          submit.disabled = true;
+          try {
+            await api("memory_move", {id: record.id, expected_revision: record.revision,
+                                      project: form.elements.project.value});
+            modal.close();
+            notify("记忆已移动");
+            await refresh(true);
+          } catch (error) {
+            $("#warning").textContent = error.message;
+          } finally {
+            submit.disabled = false;
+          }
+        };
+      }
       async function detail() {
         const r = active,
           box = $(".detail"),
@@ -2403,6 +2436,7 @@
      : `<div class="between"><div class="row">${avatar(r.agent)}<strong class="clip">${esc(r.agent)}</strong></div>${label(r)}</div><div class="full" tabindex="0">${esc(r.content)}</div>${tags(r, true)}
  <hr><div class="details">
  ${prop("folder", "所属项目", r.project ? btn("project", projectTitle(r.project), "", "link", r.project) : "未指定")}
+ ${routeReason(r) ? prop("folder", "归类依据", esc(routeReason(r))) : ""}
  ${prop("bars", "重要度", `<div class="row"><div class="meter" aria-hidden="true"><i style="width:${imp}%"></i></div>${imp}%</div>`)}
  ${adviceDetails(r.assessment)}
  ${prop("eye", "被引用", r.access_count + " 次")} ${r.value_score != null ? prop("bars", "整理价值分", r.value_score + " / 100") : ""} ${r.classification && !r.project ? prop("folder", "自动分类", esc(r.classification)) : ""} ${r.auto_tags?.length ? prop("list", "检索标签", esc(r.auto_tags.join(" · "))) : ""} ${r.organization === "disputed" ? prop("check", "状态", "存在争议 · 已降权") : ""}
@@ -2410,7 +2444,8 @@
  ${prop("time", "创建时间", stamp(r.created_at))}${prop("refresh", "最后更新", stamp(r.updated_at))}
  ${r.expires_at ? prop("time", "到期时间", stamp(r.expires_at)) : ""}
  ${r.session_id ? prop("lock", "会话标识", esc(r.session_id)) : ""}
- </div><hr><div class="between">${btn("public", r.layer === "public" ? "移出公共层" : "设为公共规则", "globe", "link")}${btn("edit", "编辑记忆", "edit")}</div>`
+ </div><hr><div class="between wrap">${btn("public", r.layer === "public" ? "移出公共层" : "设为公共规则", "globe", "link")}
+ ${["agent", "project"].includes(r.layer) ? btn("moveMemory", "移动记忆", "folder") : ""}${btn("edit", "编辑记忆", "edit")}</div>`
  }</div>`;
         $$(".tabs button").forEach((el) =>
           el.setAttribute("aria-pressed", String(el.classList.contains("active"))),
@@ -3358,6 +3393,8 @@
         if (view === "files" && a.startsWith("file")) return fileAction(a, v);
         const r = active;
         switch (a) {
+          case "moveMemory":
+            return moveMemory(r);
           case "eye": {
             let t = $("#secret");
             t.type = t.type === "password" ? "text" : "password";
@@ -3399,7 +3436,7 @@
           case "archiveSpace":
           case "restoreSpace":
             return confirmAction(a === "archiveSpace" ? "归档项目空间" : "恢复项目空间",
-              a === "archiveSpace" ? `归档「${projectTitle(v)}」后会从项目列表隐藏。记忆、附件和权限会保留。`
+              a === "archiveSpace" ? `归档「${projectTitle(v)}」后会从项目列表隐藏，也会停止接收自动归类。原有记忆和附件会保留。`
                 : `恢复后「${projectTitle(v)}」将重新显示在项目列表。`,
               () => api("project_manage", {action: a === "archiveSpace" ? "archive" : "restore", project: v}),
               a === "archiveSpace" ? "归档" : "恢复");

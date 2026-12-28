@@ -5,7 +5,7 @@ from contextlib import closing
 
 from memory_server.access import Principal
 from memory_server.errors import Problem
-from memory_server.project_spaces import directory, initialize, manage
+from memory_server.project_spaces import archived_projects, directory, initialize, manage, turn_plan
 
 
 class ProjectSpacesTest(unittest.TestCase):
@@ -46,3 +46,14 @@ class ProjectSpacesTest(unittest.TestCase):
             index = {row["project"]: row for row in rows}
             self.assertEqual(index["codex-local-kb95598"]["managed_name"], "统一展示名")
             self.assertEqual(index["95598"]["count"], 3)
+            manage(c, admin, {"action": "archive", "project": "95598"})
+            self.assertEqual(archived_projects(c), {"95598", "codex-local-kb95598"})
+
+    def test_retry_keeps_original_routing_plan(self):
+        with closing(sqlite3.connect(":memory:")) as c:
+            initialize(c)
+            original = {"demo": ["测试摘要", None, "route-name"]}
+            self.assertIsNone(turn_plan(c, "fixture"))
+            self.assertEqual(turn_plan(c, "fixture", original), original)
+            self.assertEqual(turn_plan(c, "fixture", {"other": []}), original)
+            self.assertEqual(turn_plan(c, "empty", {}), {})

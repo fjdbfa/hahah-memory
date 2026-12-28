@@ -1,6 +1,7 @@
 """管理员项目空间目录。归档只改变目录展示，记忆、文件和授权独立保留。"""
 
 import re
+import json
 import unicodedata
 import uuid
 
@@ -14,6 +15,28 @@ def initialize(c):
     c.execute("""CREATE TABLE IF NOT EXISTS managed_project_spaces (
         project TEXT PRIMARY KEY, label TEXT NOT NULL, archived INTEGER NOT NULL DEFAULT 0
     )""")
+    c.execute("""CREATE TABLE IF NOT EXISTS routed_turn_plans (
+        task TEXT PRIMARY KEY, plan TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT (unixepoch())
+    )""")
+
+
+def archived_projects(c):
+    """9598 的两个历史标识共享管理页上的归档状态。"""
+    archived = {row[0] for row in c.execute("SELECT project FROM managed_project_spaces WHERE archived=1")}
+    if KB_PROJECT in archived:
+        archived.add("95598")
+    return archived
+
+
+def turn_plan(c, task, proposed=None):
+    """先保存分组结果，再分组提交。重试沿用同一计划，避免模型变化导致重复入库。"""
+    if proposed is not None:
+        with c:
+            c.execute("INSERT OR IGNORE INTO routed_turn_plans(task,plan) VALUES (?,?)",
+                      (task, json.dumps(proposed, ensure_ascii=False)))
+            c.execute("DELETE FROM routed_turn_plans WHERE created_at < unixepoch()-604800")
+    row = c.execute("SELECT plan FROM routed_turn_plans WHERE task=?", (task,)).fetchone()
+    return json.loads(row[0]) if row else None
 
 
 def directory(c, rows):

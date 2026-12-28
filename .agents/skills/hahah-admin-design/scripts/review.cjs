@@ -236,6 +236,15 @@ let documents = [
         }
         result = {ok:true};
       }
+      if (op === "memory_move") {
+        const body = route.request().postDataJSON();
+        const row = rows.find(item => item.id === body.id);
+        assert.equal(body.expected_revision, row.revision);
+        row.project = body.project;
+        row.layer = "agent";
+        row.tags = [...row.tags, "route-manual"];
+        result = {ok:true, memory:row};
+      }
       if (op.startsWith("file_")) {
         const body =
           route.request().method() === "POST" ? route.request().postDataJSON() : Object.fromEntries(params);
@@ -822,6 +831,14 @@ let documents = [
     await p.locator("#ok").click();
     await emptySpace.waitFor();
     console.log("project creation, renaming, archiving and restoring OK");
+    await click("view", "mem");
+    await p.locator(".record").first().waitFor();
+    await click("select", 0);
+    await p.getByRole("button", {name:"移动记忆", exact:true}).click();
+    await p.getByRole("combobox", {name:"目标空间"}).selectOption("codex-local-personal");
+    await p.getByRole("button", {name:"移动", exact:true}).click();
+    await p.getByText("管理员已纠正归属", {exact:true}).waitFor();
+    console.log("version-checked move and routing explanation OK");
     assert(!errors.length);
     assert(requests.includes("update") && requests.includes("write") && requests.includes("search"));
     console.log("passed");

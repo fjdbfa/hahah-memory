@@ -24,6 +24,7 @@ MAX_BODY = 256 * 1024
 MAX_IMPORT = 32 * 1024 * 1024
 POST = {
     "project_manage",
+    "memory_move",
     "file_upload",
     "file_update",
     "file_delete",

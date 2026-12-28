@@ -152,6 +152,10 @@ def init():
 
 def write_outcome(c, user, project, content, tags, keep_private=False):
     """沿用凭据作者和授权项目，入库前判断重要度，个人内容只对作者和管理员可见。"""
+    if project in project_spaces.archived_projects(c):
+        require(user.allowed(PERSONAL), "归档项目已停止自动入库", 409)
+        project = PERSONAL
+        tags = [tag for tag in tags if not tag.startswith("route-")] + ["route-archived"]
     data = {"project": project, "content": content, "tags": tags}
     if project == "codex-local-personal" or keep_private:
         data["layer"] = "agent"
@@ -194,30 +198,48 @@ def lifecycle(c, user, op, d):
                         and isinstance(label, str) and 1 <= len(label.strip()) <= 80
                         and not any(unicodedata.category(char).startswith("C") for char in label)):
                     label = None
-                targets[target] = (text, label)
+                safe = summarize(text, include_general=True)
+                if safe:
+                    targets[target] = (safe, label, "route-personal" if target == PERSONAL else "route-name")
+            turn = hooks.identifier(d.get("turn_id"))
+            task = hooks.fingerprint(sid, "routing-plan", turn)
+            plan = project_spaces.turn_plan(c, task)
             candidates = d.get("semantic_projects")
-            if user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
-                allowed = {p for p in candidates if isinstance(p, str) and user.allowed(p)}
+            archived = project_spaces.archived_projects(c)
+            if plan is None and user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
+                allowed = {p for p in candidates if isinstance(p, str) and user.allowed(p) and p not in archived}
                 pieces = [
-                    (line, target) for target, (text, _) in targets.items()
-                    for line in summarize(text, include_general=True).splitlines()
+                    (line, target) for target, (text, _, _) in targets.items()
+                    for line in text.splitlines()
                 ]
                 groups = {}
-                for (line, _), destination in zip(pieces, route_lines(encoder, pieces, allowed), strict=True):
+                reasons = {}
+                for (line, proposed), destination in zip(pieces, route_lines(encoder, pieces, allowed), strict=True):
+                    if proposed in archived or destination in archived:
+                        destination = PERSONAL
+                        reason = "route-archived"
+                    elif destination == PERSONAL:
+                        reason = "route-personal"
+                    else:
+                        reason = "route-name" if destination == proposed else "route-vector"
                     groups.setdefault(destination, []).append(line)
-                names = {target: label for target, (_, label) in targets.items()}
+                    if destination not in reasons or reason in ("route-vector", "route-archived"):
+                        reasons[destination] = reason
+                names = {target: label for target, (_, label, _) in targets.items()}
                 targets = {
-                    target: ("\n".join(lines)[:640], names.get(target))
+                    target: ("\n".join(lines)[:640], names.get(target), reasons[target])
                     for target, lines in groups.items() if user.allowed(target)
                 }
-            turn = hooks.identifier(d.get("turn_id"))
+            if plan is None:
+                plan = project_spaces.turn_plan(c, task, targets)
             results = []
-            for target, (text, label) in targets.items():
+            for target, (text, label, reason) in plan.items():
+                require(user.allowed(target), "项目授权已变更", 403)
                 target_sid = hooks.fingerprint(user.name, target, hooks.identifier(d.get("session_id")))
                 hooks.open_session(c, target_sid, user.name, target, lambda: {"ok": True}, False)
                 def write_routed(content, tags):
-                    result = write_outcome(c, user, target, content, tags, keep_private=target != project)
-                    if label:
+                    result = write_outcome(c, user, target, content, tags + [reason], keep_private=target != project)
+                    if label and result["memory"]["project"] == target:
                         c.execute(
                             "INSERT INTO desktop_project_names VALUES (?,?,?) "
                             "ON CONFLICT(project,owner) DO UPDATE SET label=excluded.label",
@@ -306,6 +328,18 @@ def _dispatch(user, op, d):
             return listing(c, user, d, op == "context")
         if op == "project_manage":
             return project_spaces.manage(c, user, d)
+        if op == "memory_move":
+            require(user.admin, "需要管理员权限", 403)
+            old = user.own(c, d)
+            target = user.normalize_project(d.get("project"))
+            require(old["layer"] in ("agent", "project") and target and target != old["project"], "请选择其他有效空间")
+            require(target not in project_spaces.archived_projects(c), "不能移动到归档空间", 409)
+            catalog = project_spaces.directory(c, queries.stats(c, user, True, encoder, _START_TS)["projects"])
+            require(target == PERSONAL or any(row["project"] == target for row in catalog), "项目空间不存在", 404)
+            tags = [tag for tag in old["tags"].split(",") if tag and not tag.startswith("route-")]
+            return mutate(c, user, "update", {"id": old["id"], "expected_revision": d.get("expected_revision"),
+                                               "project": target, "layer": "agent", "tags": (tags + ["route-manual"])[:64]},
+                          encoder)
         if op in ("stats", "projects"):
             result = queries.stats(c, user, op == "projects", encoder, _START_TS)
             if op == "projects" and user.admin:

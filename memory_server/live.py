@@ -10,6 +10,7 @@ MAX_WAITERS = 24
 MEMORY_WRITES = frozenset(
     {
         "project_manage",
+        "memory_move",
         "write",
         "handoff",
         "update",

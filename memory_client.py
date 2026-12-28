@@ -192,6 +192,13 @@ def handle(data: dict, config: dict, post=request) -> dict:
     sid = data.get("session_id")
     if event not in EVENTS or not isinstance(sid, str) or not sid.strip() or data.get("agent_id"):
         return {}
+    queued = sys.platform == "win32" and config.get("queue_summaries") is True
+    if queued:
+        from summary_outbox import kick, submit
+        try:
+            kick()
+        except OSError:
+            print("summary worker unavailable", file=sys.stderr)
     projects = dict(config["projects"])
     display_names = {}
     if config.get("discover_desktop_projects") is True:
@@ -234,6 +241,18 @@ def handle(data: dict, config: dict, post=request) -> dict:
             payload = dict(body, turn_id=turn, routes=routes)
             if config.get("semantic_project_routing") is True:
                 payload["semantic_projects"] = sorted(set(projects.values()))[:64]
+            if queued:
+                try:
+                    submit(config, payload)
+                except OSError:
+                    print("summary queue unavailable; using direct submission", file=sys.stderr)
+                else:
+                    try:
+                        kick()
+                    except OSError:
+                        print("summary worker unavailable; encrypted job retained", file=sys.stderr)
+                    schedule_desktop_attachment(data, config, project)
+                    return {}
             result = post(config, "task_complete", payload)
             if result.get("ok"):
                 schedule_desktop_attachment(data, config, project)

@@ -158,8 +158,9 @@ def complete(c, sid, turn, text, write, include_general=False):
         c.execute("BEGIN IMMEDIATE")
         if not c.execute("SELECT 1 FROM hook_session WHERE sid=?", (sid,)).fetchone():
             raise ValueError("未开始会话")
-        if c.execute("SELECT 1 FROM hook_task WHERE sid=? AND turn=?", (sid, turn)).fetchone():
-            return {"ok": True, "saved": False, "duplicate": True}
+        existing = c.execute("SELECT mid FROM hook_task WHERE sid=? AND turn=?", (sid, turn)).fetchone()
+        if existing:
+            return {"ok": True, "saved": False, "duplicate": True, "id": existing[0]}
         result = write(summary, ["auto-task"])
         m = result["memory"]
         c.execute(

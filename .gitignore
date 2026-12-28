@@ -43,3 +43,5 @@ file-objects/
 _filedeps/
 pre-files53/
 *.objects/
+pending-files/
+pending-summaries/
