@@ -22,6 +22,8 @@ def identity(token, base, aliases):
     if token and token.isascii():
         for role, info in json.loads((base / "roles.json").read_text()).items():
             if hmac.compare_digest(token, (base / "keys" / role).read_text().strip()):
+                require(not info.get("archived"), "Agent 已归档", 403)
+                require(not info.get("revoked"), "密钥已吊销", 403)
                 return Principal(role, info, aliases)
     raise Problem("凭据无效", 401)
 
@@ -34,6 +36,7 @@ class Principal:
         self.name = name
         self.admin = info["role"] == "admin"
         self.reader = info["role"] == "reader"
+        self.readonly_projects = frozenset(info.get("readonly_projects", []))
         self.projects = info.get("projects", [])
         self.desktop_projects = info.get("desktop_projects") is True and info["role"] == "writer"
 
@@ -45,6 +48,10 @@ class Principal:
     def allowed(self, project):
         return (self.admin or project in self.projects or "*" in self.projects
                 or self.desktop_projects and project.startswith("codex-local-"))
+
+    def writable(self, project):
+        return self.admin or (not self.reader and project not in self.readonly_projects
+                              and (not project or self.allowed(project)))
 
     def scope(self, d, all_projects=False):
         p = self.normalize_project(d.get("project"))
@@ -102,7 +109,7 @@ class Principal:
                     not self.reader
                     and r["agent"] == self.name
                     and r["layer"] != "public"
-                    and (not r["project"] or self.allowed(r["project"]))
+                    and self.writable(r["project"])
                     and (r["layer"] != "session" or r["session_id"] == d.get("session_id"))
                 )
             ),

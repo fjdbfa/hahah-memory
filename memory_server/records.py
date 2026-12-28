@@ -73,7 +73,7 @@ def _apply_scope(row, data, user, importing):
         row["pinned"] = int(bool(data.get("pinned", True))) if importing else 1
     else:
         row["pinned"] = int(bool(data.get("pinned", row["pinned"])))
-    require(not row["project"] or user.allowed(row["project"]), "项目未授权", 403)
+    require(user.writable(row["project"]), "项目没有写权限", 403)
 
 
 def _apply_text(row, data, importing):

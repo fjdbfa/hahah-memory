@@ -49,7 +49,7 @@ def scope(user, d, by_id=False):
 
 
 def can_manage(user, row):
-    return user.admin or (not user.reader and row["owner"] == user.name)
+    return user.admin or (user.writable(row["project"]) and row["owner"] == user.name)
 
 
 def metadata(user, row):
@@ -187,6 +187,7 @@ def duplicate(c, owner, project, digest, file_id):
 def upload(c, user, d, encoder, base):
     """解析和推理不占用数据库写锁；提交前重新核验版本和重复内容。"""
     project = user.normalize_project(d.get("project"))
+    require(user.writable(project), "项目没有写权限", 403)
     require(not project or user.allowed(project), "项目未授权", 403)
     requested = d.get("layer", "agent")
     require(requested in ("agent", "project"), "仅支持私有或项目共享")

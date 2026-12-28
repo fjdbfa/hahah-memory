@@ -182,6 +182,7 @@ def lifecycle(c, user, op, d):
     if op in ("session_start", "session_poll"):
         return hooks.open_session(c, sid, user.name, project, context, op == "session_start")
     if op == "task_complete":
+        require(user.writable(project), "项目没有写权限", 403)
         routes = d.get("routes")
         if routes is not None:
             require(isinstance(routes, list) and 1 <= len(routes) <= 4, "无效的归类结果")
@@ -190,7 +191,7 @@ def lifecycle(c, user, op, d):
                 require(isinstance(route, dict), "无效的归类结果")
                 target = user.normalize_project(route.get("project"))
                 text = route.get("summary")
-                require(target and user.allowed(target), "项目未授权", 403)
+                require(target and user.writable(target), "项目没有写权限", 403)
                 require(target not in targets and isinstance(text, str) and 0 < len(text) <= 640,
                         "无效的归类摘要")
                 label = route.get("display_name")
@@ -207,7 +208,7 @@ def lifecycle(c, user, op, d):
             candidates = d.get("semantic_projects")
             archived = project_spaces.archived_projects(c)
             if plan is None and user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
-                allowed = {p for p in candidates if isinstance(p, str) and user.allowed(p) and p not in archived}
+                allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
                 pieces = [
                     (line, target) for target, (text, _, _) in targets.items()
                     for line in text.splitlines()
@@ -234,7 +235,7 @@ def lifecycle(c, user, op, d):
                 plan = project_spaces.turn_plan(c, task, targets)
             results = []
             for target, (text, label, reason) in plan.items():
-                require(user.allowed(target), "项目授权已变更", 403)
+                require(user.writable(target), "项目写权限已变更", 403)
                 target_sid = hooks.fingerprint(user.name, target, hooks.identifier(d.get("session_id")))
                 hooks.open_session(c, target_sid, user.name, target, lambda: {"ok": True}, False)
                 def write_routed(content, tags):
@@ -251,6 +252,7 @@ def lifecycle(c, user, op, d):
                     "ids": [item["id"] for item in results if "id" in item]}
         return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write,
                               include_general=d.get("include_general") is True)
+    require(user.writable(project), "项目没有写权限", 403)
     return hooks.finish(c, sid, user, project, write)
 
 
@@ -260,9 +262,11 @@ def close_idle(c, row):
     name, project = row["actor"], row["project"]
     info = roles.get(name)
     user = (
-        Principal(name, info, PROJECT_ALIASES) if info and info.get("role") in ("admin", "writer") else None
+        Principal(name, info, PROJECT_ALIASES)
+        if info and not info.get("archived") and not info.get("revoked")
+        and info.get("role") in ("admin", "writer") else None
     )
-    if user is None or not user.allowed(project):
+    if user is None or not user.writable(project):
         hooks.close_revoked(c, row)
         return
     try:
@@ -308,6 +312,9 @@ def dispatch(user, op, d):
 
 def _dispatch(user, op, d):
     """数据库连接关闭、事务结束后，由外层统一发布变更。"""
+    if op in ("agent_permissions", "agent_grant", "agent_key", "agent_create", "agent_rotate", "agent_audit"):
+        from memory_server import agent_access
+        return agent_access.manage(BASE, user, op, d)
     if op in ("analytics", "graph"):
         # 这两个只读视图在认证后、建立连接前就应拒绝普通用户。
         require(user.admin, "需要管理员权限", 403)

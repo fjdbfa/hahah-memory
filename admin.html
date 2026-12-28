@@ -2615,7 +2615,8 @@
             items = isP ? projectCards() : agents;
           el.innerHTML =
             heading(isP ? btn("manageProjects", "管理空间", "folder") +
-              btn("createSpace", "新建空间", "plus", "btn primary") : "", items.length) +
+              btn("createSpace", "新建空间", "plus", "btn primary") :
+              btn("agentPermissions", "Agent 授权与密钥", "lock", "btn primary"), items.length) +
             `<div class="grid">${
               items
                 .map(
@@ -2802,6 +2803,89 @@
       function popup(title, html) {
         modal.innerHTML = `<div class="between"><h2 id="modalTitle">${esc(title)}</h2>${btn("close", "关闭", "x", "icon")}</div>${html}<div id="warning" role="alert"></div>`;
         if (!modal.open) modal.showModal();
+      }
+      async function agentPermissions() {
+        const data = await api("agent_permissions");
+        popup("Agent 授权与密钥", `<div class="row">${btn("createAgent","新建 Agent","plus")}
+          ${btn("agentAudit","授权审计","list")}</div><div class="stack">${data.agents.map(agent =>
+          `<div class="between wrap"><div><b>${esc(agent.name)}</b>
+          <div>${agent.role === "admin" ? "管理员" : agent.role === "reader" ? "只读" : "可写"}</div>
+          <small>${esc(agent.projects.map(p => p === "*" ? "全部项目" : projectTitle(p)).join("、") || "无单独授权")}</small>
+          ${agent.desktop_projects ? "<small> · 包含自动项目</small>" : ""}
+          ${agent.archived ? "<small> · 已归档</small>" : ""}</div>
+          <div class="row">${agent.role === "admin" ? "" : btn("editAgent", "编辑授权", "edit", "btn", agent.name)}
+          ${agent.role === "admin" ? "" : btn(agent.archived ? "restoreAgent" : "archiveAgent",
+            agent.archived ? "恢复 Agent" : "归档 Agent", agent.archived ? "refresh" : "trash", "btn", agent.name)}
+          ${agent.revoked ? "<small>密钥已吊销</small>" : btn("revealAgent", "查看密钥", "lock", "btn", agent.name)}
+          ${agent.role === "admin" ? "" : btn("rotateAgent", "轮换密钥", "refresh", "btn", agent.name)}
+          ${agent.role === "admin" || agent.revoked ? "" : btn("revokeAgent", "吊销密钥", "trash", "btn", agent.name)}
+          </div></div>`).join("")}</div>`);
+      }
+      async function editAgent(name) {
+        const data = await api("agent_permissions");
+        const agent = data.agents.find(item => item.name === name);
+        if (!agent) return;
+        const choices = [...new Set(["*", ...projectCards(true).map(p => p.project), ...agent.projects])];
+        popup("编辑授权 · " + name, `<form id="agentEditor" class="stack">
+          <label>权限<select name="role">${options([["reader","只读"],["writer","可写"]],agent.role)}</select></label>
+          <fieldset><legend>项目权限</legend><div class="stack">${choices.map(p =>
+            `<label class="row"><input type="checkbox" name="project" value="${esc(p)}" ${agent.projects.includes(p) ? "checked" : ""}>
+            ${esc(p === "*" ? "全部项目" : projectTitle(p))}</label>
+            ${p === "*" ? "" : `<label class="row"><input type="checkbox" name="readonly" value="${esc(p)}"
+              ${agent.readonly_projects?.includes(p) ? "checked" : ""}>此项目仅只读</label>`}`).join("")}</div></fieldset>
+          <label class="row"><input type="checkbox" name="desktop" ${agent.desktop_projects ? "checked" : ""}>允许自动项目空间</label>
+          <div class="between">${btn("close","取消")}<button type="submit" class="btn primary">保存授权</button></div></form>`);
+        const form = $("#agentEditor");
+        form.onsubmit = async event => {
+          event.preventDefault();
+          const submit = form.querySelector('[type="submit"]');
+          submit.disabled = true;
+          try {
+            const role = form.elements.role.value;
+            const fields = new FormData(form), selected = fields.getAll("project");
+            await api("agent_grant", {agent:name, role, projects:selected,
+              readonly_projects:fields.getAll("readonly").filter(p => selected.includes(p) || selected.includes("*")),
+              desktop_projects:role === "writer" && form.elements.desktop.checked,
+              expected:{role:agent.role, projects:agent.projects, readonly_projects:agent.readonly_projects || [],
+                desktop_projects:agent.desktop_projects}});
+            await agentPermissions();
+            notify("授权已保存");
+          } catch (error) {
+            $("#warning").textContent = error.message;
+          } finally {
+            submit.disabled = false;
+          }
+        };
+      }
+      async function revealAgent(name) {
+        if (location.protocol !== "https:") {
+          notify("请通过 HTTPS 打开管理台后查看密钥");
+          return;
+        }
+        const answer = await api("agent_key", {agent:name});
+        popup("密钥 · " + name, `<label>当前密钥<input readonly value="${esc(answer.key)}"></label>`);
+        modal.addEventListener("close", () => { modal.textContent = ""; }, {once:true});
+      }
+      function createAgent() {
+        popup("新建 Agent", `<form id="createAgentForm" class="stack"><label>Agent 标识
+          <input name="agent" required maxlength="64" pattern="[A-Za-z0-9_\\-]+"></label>
+          <label>角色<select name="role"><option value="reader">只读</option><option value="writer">可写</option></select></label>
+          <button class="btn primary" type="submit">创建</button></form>`);
+        $("#createAgentForm").onsubmit = async event => {
+          event.preventDefault();
+          try {
+            await api("agent_create", Object.fromEntries(new FormData(event.currentTarget)));
+            await agentPermissions();
+          } catch (error) { $("#warning").textContent = error.message; }
+        };
+      }
+      async function agentAudit() {
+        const {events} = await api("agent_audit");
+        const labels = {grant:"修改授权",archive:"归档",restore:"恢复",create:"新建",
+          view_key:"查看密钥",rotate_key:"轮换密钥",revoke_key:"吊销密钥"};
+        popup("授权审计", `<div class="stack">${events.map(event =>
+          `<div><b>${esc(labels[event.action] || event.action)}</b> · ${esc(event.actor)} → ${esc(event.agent)}
+           <small>${esc(event.time)}</small></div>`).join("") || blank("暂无审计记录","list")}</div>`);
       }
       function manageProjectSpaces() {
         const cards = projectCards(true);
@@ -3429,6 +3513,29 @@
             return browse({ project: v });
           case "manageProjects":
             return manageProjectSpaces();
+          case "agentPermissions":
+            return agentPermissions();
+          case "editAgent":
+            return editAgent(v);
+          case "revealAgent":
+            return revealAgent(v);
+          case "createAgent":
+            return createAgent();
+          case "agentAudit":
+            return agentAudit();
+          case "rotateAgent":
+          case "revokeAgent":
+            return confirmAction(a === "rotateAgent" ? "轮换密钥" : "吊销密钥",
+              "确认后旧密钥立即失效，已有记忆和授权保留。",
+              () => api("agent_rotate", {agent:v, revoke:a === "revokeAgent"}), "确认",
+              () => agentPermissions());
+          case "archiveAgent":
+          case "restoreAgent":
+            return confirmAction(a === "archiveAgent" ? "归档 Agent" : "恢复 Agent",
+              a === "archiveAgent" ? "归档后该 Agent 无法访问或写入。已有记忆和授权会保留。"
+                : "恢复后该 Agent 可以继续使用原密钥和授权。",
+              () => api("agent_grant", {agent:v, archive:a === "archiveAgent"}),
+              a === "archiveAgent" ? "归档" : "恢复", () => agentPermissions());
           case "createSpace":
             return spaceEditor();
           case "renameSpace":

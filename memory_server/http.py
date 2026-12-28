@@ -23,6 +23,10 @@ LOGGER = logging.getLogger("memory.service")
 MAX_BODY = 256 * 1024
 MAX_IMPORT = 32 * 1024 * 1024
 POST = {
+    "agent_create",
+    "agent_rotate",
+    "agent_grant",
+    "agent_key",
     "project_manage",
     "memory_move",
     "file_upload",
@@ -152,6 +156,8 @@ class MemoryHandler(BaseHTTPRequestHandler):
         if op == "backup":
             require(user.admin, "需要管理员权限", 403)
             return self.send_backup(d.get("name", ""))
+        if op == "agent_key":
+            require(self.headers.get("Origin", "").startswith("https://"), "请使用 HTTPS 管理页查看密钥", 403)
         out = self.api.dispatch(user, op, d)
         self.send_json(201 if op == "write" and not out.get("duplicate") else 200, out)
 
