@@ -205,6 +205,21 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(summarize(line, include_general=True), "")
                 self.assertIsNone(client.turn_project(line, {"/demo": "demo"}, {"demo": ["星图平台"]}, "private"))
 
+    def test_credential_policy_is_not_a_credential_value(self):
+        """允许正常策略描述，检查同一行中每个凭据词及短值。"""
+        for line in (
+            "正常的 Token 用量说明可以保留，疑似凭据继续整行过滤。",
+            "已优化凭据和密钥的脱敏规则。", "已完成密钥轮换机制测试。",
+            "密码过滤规则已更新。", "禁止明文保存访问凭据。",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(summarize(line, include_general=True), line)
+        for literal in ("密钥=ab", "凭据：甲乙", "密码是短值", "密钥 abc", "凭据已更新为 xx",
+                        "API Key: short", "私钥如下", "密钥为abc", "Bearer abc", "口令=短值"):
+            with self.subTest(literal=literal):
+                text = "已更新凭据过滤规则，" + literal
+                self.assertEqual(summarize(text, include_general=True), "")
+
     def test_sensitive_and_code(self):
         for value in (
             "已完成 password=example",

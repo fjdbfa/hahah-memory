@@ -21,6 +21,33 @@ _KEY_SHAPE = re.compile(
     re.IGNORECASE,
 )
 _TOKEN = re.compile(r"tokens?", re.IGNORECASE)
+# 只在检查副本里遮去明确讨论安全机制的术语，原文不改。每个词都必须单独通过检查。
+_CREDENTIAL_TERM = re.compile(r"凭据|密钥|密码|口令|令牌|私钥|api[ _-]?key|credentials?|password", re.I)
+_POLICY = re.compile(
+    r"过滤|脱敏|屏蔽|误判|误拦|敏感词|提到|提及|讨论|术语|概念|字样|轮换|管理|审计|"
+    r"保护|泄露|明文保存|加密存储|保密|权限|校验规则|安全策略|有效期|过期机制"
+)
+_VALUE = re.compile(
+    r"""^[\s"'“”‘’]*[:=|→<>【\[{]|^\s*(?:的?值|内容|明文|示例|已?更新|已?设置|已?设|已?更换|已?改)?"""
+    r"\s*(?:为|是|如下|见下|[:=]|->)|^\s+[a-z0-9_./+-]|^[a-z0-9_-]",
+    re.I,
+)
+
+
+def _inspection_text(line: str) -> str:
+    """只放行安全策略说明。赋值、疑似短值或同句出现不明确的字面量时保持拦截。"""
+    def inspect(match):
+        left = re.split(r"[,;。!|]", line[:match.start()])[-1]
+        right = re.split(r"[,;。!|]", line[match.end():], maxsplit=1)[0]
+        if _VALUE.search(line[match.end():]) or not _POLICY.search(left[-24:] + right[:24]):
+            return match[0]
+        if re.search(r"""[:=→]|["'“‘<\[{]|[a-z0-9_/-]{3,}""", re.sub(r"tokens?", "", right, flags=re.I), re.I):
+            return match[0]
+        return "术语"
+
+    return _CREDENTIAL_TERM.sub(inspect, line)
+
+
 _TOKEN_FIELD = re.compile(
     r"(?<![a-z])(?:access|refresh|auth|session|id|api|client|csrf|x)[_ -]*tokens?(?![a-z])|"
     r"tokens?\s*(?:的?值|内容|明文|对应的值|value|已?更新|已?设置|已?替换|已?刷新)?\s*(?:[:=]|为|是|如下|见下|->)|"
@@ -42,7 +69,8 @@ def sensitive_line(line: str) -> bool:
     text = unicodedata.normalize("NFKC", line).replace("\x60", "")
     if re.search(r"[\u200b-\u200f\ufeff]", text):
         return True
-    if SENSITIVE.search(line) or _KEY_SHAPE.search(text) or _TOKEN_FIELD.search(text):
+    inspection = _inspection_text(text) if _CREDENTIAL_TERM.search(text) else line
+    if SENSITIVE.search(inspection) or _KEY_SHAPE.search(text) or _TOKEN_FIELD.search(text):
         return True
     for match in _TOKEN.finditer(text):
         before = text[:match.start()]
@@ -131,7 +159,8 @@ def summarize(message: str, include_general: bool = False) -> str:
         )
         # 有实质信息的短用量结论也可保存，仍须先通过整行敏感检查。
         usage = _TOKEN.search(line) and _USAGE.search(line)
-        substantive = include_general and (usage or (len(line) >= 25 and re.search(r"[。！.]", line)))
+        policy = _CREDENTIAL_TERM.search(line) and _POLICY.search(line)
+        substantive = include_general and (usage or policy or (len(line) >= 25 and re.search(r"[。！.]", line)))
         if (RESULT.search(line) or technical or substantive) and line not in clean:
             clean.append(line)
         if len(clean) == MAX_LINES:

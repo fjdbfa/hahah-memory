@@ -43,10 +43,16 @@ _PUBLISH = re.compile(r"推送|同步|已提交|已合并|一致")
 _SAMPLES = re.compile(r"测试样本|合成样本|评测样本|回归样本|测试用例")
 _MEASURE = re.compile(r"\d+\s*(?:项|条|个|组|次|份|/)\s*\d*|结果|通过率")
 _CHOICE = re.compile(r"最终|继续|决定")
+_LOCAL_MODEL = re.compile(r"向量模型|本地模型|离线模型|本地向量|嵌入模型")
+_MODEL_USE = re.compile(r"使用|复用|采用|调用|沿用|推理|接入|切换")
+_FILTER_OBJECT = re.compile(r"敏感词|敏感信息|凭据|密钥|令牌|口令|密码|token")
+_FILTER_ACTION = re.compile(r"过滤|脱敏|拦截|屏蔽|误判|误收")
 _COMPONENT = re.compile(r"(?:保留|采用|使用).{0,40}(?:模型|检索|索引|服务端|架构|推理)")
 
 # 一条明细可以有多种表达方式，例如“已为源码创建快照”和“线上源码已备份”。
 _PAIRS = (
+    (_LOCAL_MODEL, _MODEL_USE),
+    (_FILTER_OBJECT, _FILTER_ACTION),
     (_ARTIFACT, _PRESERVATION),
     (_RELEASE, _RESULT),
     (_RELEASE, _VERSION),

@@ -280,6 +280,15 @@ class ProjectRoutingTest(unittest.TestCase):
             profiles[KB] = [(0.91,)]
             self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], KB)
 
+    def test_model_and_policy_details_follow_only_confirmed_work(self):
+        lines = [("明细关联复用现有向量模型，不额外消耗 Token。", PERSONAL),
+                 ("正常的用量说明会保留，疑似凭据继续过滤。", PERSONAL)]
+        for name, project in (("Hahah", MEMORY), ("9598 知识库", KB)):
+            result = classify_lines(self.offline, [(name + " 已上线", project), *lines], ALLOWED, same_turn=True)
+            self.assertEqual(result[1:], [(project, "route-turn")] * 2)
+        self.assertEqual(classify_lines(self.offline, lines, ALLOWED, same_turn=True),
+                         [(PERSONAL, "route-personal")] * 2)
+
     def test_no_subject_and_unavailable_subject_stay_private(self):
         lines = [
             ("V2.4 已部署上线。", PERSONAL),
