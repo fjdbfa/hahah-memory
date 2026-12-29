@@ -1,5 +1,6 @@
 """客户端与服务端共用的保守摘要规则。只处理完成消息，不读取用户输入或会话文件。"""
 
+from pathlib import Path
 import re
 import unicodedata
 
@@ -174,16 +175,98 @@ def semantic_candidate_line(line: str) -> bool:
                 and not _LABEL.search(line))
 
 
-def summarize(message: str, include_general: bool = False) -> str:
-    """选取至多八条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
-    clean = []
-    for line in filtered_lines(message):
+# 模型仅处理过滤后的本轮文本，不下载文件、不记录候选正文。
+_MODEL_DIR = Path(__file__).resolve().parent / "turn-model"
+_OUTCOMES = (
+    "系统通过本地模型理解技术描述并推断语义。",
+    "自动提取摘要并限制每条内容的长度。",
+    "历史记录补充了缺失的说明，原权限和评分不变。",
+    "改进过滤与分类策略，避免同一内容重复入库。",
+    "请求失败后自动重试，服务恢复正常。",
+    "数据只在本机处理，不上传原文。",
+)
+_NOISE = ("请看下面的详细介绍。", "好的，谢谢。", "测试结果与配置概览。", "下面是几个可选方案。")
+
+
+def local_vectors(texts):
+    """离线 BGE 批量推理。仅从受控安装目录加载依赖，避免项目目录影响模型位置。"""
+    import sys
+    lib = str(_MODEL_DIR / "lib")
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    import numpy as np
+    import onnxruntime as ort
+    from tokenizers import Tokenizer
+
+    options = ort.SessionOptions()
+    options.intra_op_num_threads = 2
+    options.inter_op_num_threads = 1
+    options.log_severity_level = 3
+    session = ort.InferenceSession(str(_MODEL_DIR / "model_optimized.onnx"), options,
+                                   providers=["CPUExecutionProvider"])
+    tokenizer = Tokenizer.from_file(str(_MODEL_DIR / "tokenizer.json"))
+    tokenizer.enable_truncation(max_length=128)
+    tokenizer.enable_padding()
+    vectors = []
+    for start in range(0, len(texts), 16):
+        tokens = tokenizer.encode_batch(texts[start:start + 16])
+        fields = {"input_ids": "ids", "attention_mask": "attention_mask", "token_type_ids": "type_ids"}
+        feed = {i.name: np.asarray([getattr(t, fields[i.name]) for t in tokens], dtype=np.int64)
+                for i in session.get_inputs()}
+        result = session.run(None, feed)[0]
+        vectors.extend(result[:, 0] if result.ndim == 3 else result)
+    return np.asarray(vectors)
+
+
+def turn_scores(lines):
+    """比较整轮中心、工程结果与空泛表达，在选择行数前完成分析。"""
+    if not lines or not (_MODEL_DIR / "model_optimized.onnx").is_file():
+        return {}
+    try:
+        vectors = local_vectors([*lines, *_OUTCOMES, *_NOISE])
+        import numpy as np
+        vectors /= np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-9)
+        points = vectors[:len(lines)]
+        center = points.mean(axis=0)
+        related = points @ center / max(float(np.linalg.norm(center)), 1e-9)
+        positive = (points @ vectors[len(lines):-len(_NOISE)].T).max(axis=1)
+        negative = (points @ vectors[-len(_NOISE):].T).max(axis=1)
+        scores = positive - negative + 0.15 * (related - 0.5)
+        return {line: float(score) for line, score, value in zip(lines, scores, positive)
+                if value >= 0.54 and score >= 0.055}
+    except Exception as exc:
+        # 不打印异常详情，避免输出输入内容或本机路径。
+        import sys
+        print("turn model unavailable:", type(exc).__name__, file=sys.stderr)
+        return {}
+
+
+def checked_lines(message):
+    """先排除敏感值、代码、链接和无结论标题。此处不按技术关键词或摘要配额截断。"""
+    for line in dict.fromkeys(filtered_lines(message)):
         if len(line) > MAX_RESULT or _HEADING.fullmatch(line) or line.endswith(("：", ":")):
             continue
         if _LABEL.search(line) and not re.search(r"已|成功|失败|通过|[，,：:]|(?:以上|上述|以下|这些)(?:均|都)?(?:为|是|来自)", line):
             continue
+        yield line
+
+
+def recheck_summary(message):
+    """服务端只复核已选内容安全性，不用逐行长度规则重新丢弃整轮选出的结论。"""
+    if not isinstance(message, str) or len(message) > MAX_RESULT:
+        return ""
+    return "\n".join(list(checked_lines(message))[:MAX_LINES])
+
+
+def summarize(message: str, include_general: bool = False) -> str:
+    """选取至多八条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
+    lines = list(checked_lines(message))
+    scores = turn_scores(lines) if include_general else {}
+    clean = []
+    for line in lines:
+        semantic = line in scores and (line.endswith(("。", "！", ".")) or short_outcome(line))
         compact = include_general and (short_outcome(line) or semantic_candidate_line(line))
-        if len(line) < 5 and not compact:
+        if len(line) < 5 and not (compact or semantic):
             continue
         spans = INLINE.findall(line)
         prose = INLINE.sub("字段", line)
@@ -198,8 +281,16 @@ def summarize(message: str, include_general: bool = False) -> str:
             len(line) >= 25 or re.search(r"[^，,；;。]{3,}[，,；;][^，,；;。]{3,}", line)
         )
         substantive = include_general and (usage or policy or _SHORT_CHANGE.search(line) or statement)
-        if (RESULT.search(line) or technical or substantive or compact) and line not in clean:
+        if RESULT.search(line) or technical or substantive or compact or semantic:
             clean.append(line)
-        if len(clean) == MAX_LINES:
+    # 超额时优先保留语义明确的成果，再恢复行序；不把截断的半句写入摘要。
+    selected = set()
+    remaining = MAX_RESULT
+    for line in sorted(clean, key=lambda item: scores.get(item, 0), reverse=True):
+        cost = len(line) + bool(selected)
+        if cost <= remaining:
+            selected.add(line)
+            remaining -= cost
+        if len(selected) == MAX_LINES:
             break
-    return "\n".join(clean)[:MAX_RESULT].strip()
+    return "\n".join(line for line in clean if line in selected)

@@ -14,7 +14,7 @@ from contextlib import closing
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from hook_summary import summarize
+from hook_summary import recheck_summary, summarize
 
 LOG = logging.getLogger("memory.hooks")
 IDLE_SECONDS = 1800
@@ -149,10 +149,10 @@ def open_session(c, sid, actor, project, context, start):
         return out
 
 
-def complete(c, sid, turn, text, write, include_general=False):
+def complete(c, sid, turn, text, write, include_general=False, *, selected=False):
     """每个宿主轮次只提交一次。任务引用与原文一起提交，失败一起回滚。"""
     turn = fingerprint(identifier(turn))
-    summary = summarize(text, include_general=include_general)
+    summary = recheck_summary(text) if selected else summarize(text, include_general=include_general)
     if not summary:
         return {"ok": True, "saved": False, "reason": "filtered"}
     with c:

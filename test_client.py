@@ -205,6 +205,20 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(summarize(line, include_general=True), "")
                 self.assertIsNone(client.turn_project(line, {"/demo": "demo"}, {"demo": ["星图平台"]}, "private"))
 
+    def test_semantics_before_summary_budget(self):
+        """先过滤再编码，末尾短句能进入摘要，安全检查仍在服务端重做。"""
+        from hook_summary import recheck_summary
+
+        short = "短句结合技术语义和本地向量模型判断。"
+        first = [f"已完成第{i}项复核。" for i in range(8)]
+        unsafe = "密码=synthetic_value"
+        text = "\n".join(first + ["**上轮对话回放结果**", unsafe, short])
+        with patch("hook_summary.turn_scores", return_value={short: 0.9}) as score:
+            result = summarize(text, True)
+            score.assert_called_once_with(first + [short])
+        self.assertEqual(result.splitlines(), first[:7] + [short])
+        self.assertEqual(recheck_summary(short + "\n" + unsafe), short)
+
     def test_concise_technical_lines(self):
         good = ["以上为合成样本测试结果。", "保留个人隐私隔离和敏感信息过滤。", "缓存生效", "索引就绪", "重复请求只执行一次。"]
         noise = ["**回放测试结果**", "### 接口测试报告", "日志配置：", "缓存生效，密码=synthetic_value"]

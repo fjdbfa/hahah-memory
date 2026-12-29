@@ -29,7 +29,7 @@ from memory_server import (
 from memory_server.access import Principal
 from memory_server.project_routing import PERSONAL, route_turn
 from memory_server import project_spaces
-from hook_summary import summarize
+from hook_summary import recheck_summary, summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
 from memory_server.errors import Problem, require
 from memory_server.http import Endpoints, MemoryHandler
@@ -204,7 +204,10 @@ def lifecycle(c, user, op, d):
                         and isinstance(label, str) and 1 <= len(label.strip()) <= 80
                         and not any(unicodedata.category(char).startswith("C") for char in label)):
                     label = None
-                safe = summarize(text, include_general=True)
+                # 分组后的摘要已经过整轮筛选。二次安全检查不能再按分组后的字数筛选。
+                candidates = d.get("semantic_projects")
+                semantic = user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64
+                safe = recheck_summary(text) if semantic else summarize(text, include_general=True)
                 if safe:
                     targets[target] = (safe, label, "route-personal" if target == PERSONAL else "route-name")
             turn = hooks.identifier(d.get("turn_id"))
@@ -230,7 +233,7 @@ def lifecycle(c, user, op, d):
                             (target, user.name, label.strip()),
                         )
                     return result
-                results.append(hooks.complete(c, target_sid, turn, text, write_routed, include_general=True))
+                results.append(hooks.complete(c, target_sid, turn, text, write_routed, include_general=True, selected=True))
             return {"ok": True, "saved": any(item.get("saved") for item in results),
                     "ids": [item["id"] for item in results if "id" in item]}
         return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write,
