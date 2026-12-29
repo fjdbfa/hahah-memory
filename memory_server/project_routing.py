@@ -4,9 +4,10 @@ import unicodedata
 from collections import Counter
 from functools import lru_cache
 
+from hook_summary import RESULT, semantic_candidate_line, short_outcome
 from memory_semantics import unit
 
-from .assessment import PERSONAL_PREFERENCE, PRIVATE_INTENT
+from .assessment import PERSONAL_PREFERENCE, private_intent
 from .turn_details import DELIVERY_EXAMPLES, is_delivery_detail, semantic_candidate, independent_context
 
 PERSONAL = "codex-local-personal"
@@ -353,7 +354,7 @@ def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False
     for text, (_, previous) in zip(texts, lines, strict=True):
         if same_turn and (
             (previous != PERSONAL and previous not in allowed)
-            or PRIVATE_INTENT.search(text) or PERSONAL_PREFERENCE.search(text) or PERSONAL_CONTEXT.search(text)
+            or private_intent(text) or PERSONAL_PREFERENCE.search(text) or PERSONAL_CONTEXT.search(text)
         ):
             named.append(PERSONAL)
         else:
@@ -386,6 +387,48 @@ def route_lines(encoder, lines, allowed):
     return [project for project, _ in classify_lines(encoder, lines, allowed)]
 
 
+@lru_cache(maxsize=4)
+def summary_examples(encoder):
+    """只缓存固定正反例，不缓存用户文本。"""
+    outcomes = [
+        "隐私隔离仍然生效，敏感信息被过滤。",
+        "日志里的身份字段不再明文展示。",
+        "接口响应更快了。", "重复请求只执行一次。", "缓存命中率提升。",
+        "索引可用。", "请求超时后会再次尝试。",
+    ]
+    labels = ["接口测试结果。", "数据库配置概览。", "日志和缓存。", "项目权限说明。", "接下来看看接口。"]
+    vectors = encoder.embed(outcomes + labels)
+    if len(vectors) != len(outcomes) + len(labels):
+        raise ValueError("摘要向量不可用")
+    refs = tuple(unit(v) for v in vectors)
+    return refs[:len(outcomes)], refs[len(outcomes):]
+
+
+def select_outcomes(encoder, pieces):
+    """批量复核简短技术陈述。模型不可用时不凭技术名词单独推断成果。"""
+    candidates = [i for i, (line, _) in enumerate(pieces)
+                  if len(line) < 25 and semantic_candidate_line(line) and not RESULT.search(line)
+                  and not re.search(r"[，,；;]", line)]
+    if not candidates:
+        return pieces
+    keep = {i for i in candidates if short_outcome(pieces[i][0])}
+    try:
+        outcomes, labels = summary_examples(encoder)
+        vectors = encoder.embed([pieces[i][0] for i in candidates])
+        for i, vector in zip(candidates, vectors, strict=True):
+            point = unit(vector)
+            score = similarity(point, outcomes)
+            title = similarity(point, labels)
+            if score >= 0.53 and score > title + 0.025:
+                keep.add(i)
+            elif title > score + 0.08:
+                keep.discard(i)
+    except (ValueError, RuntimeError, OSError):
+        keep = {i for i in candidates if short_outcome(pieces[i][0])}
+    rejected = set(candidates) - keep
+    return [piece for i, piece in enumerate(pieces) if i not in rejected]
+
+
 def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None):
     """对单轮已过滤摘要生成分组计划。每个空间只保留一组，交由原有事务机制去重并写入。"""
     allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
@@ -393,6 +436,7 @@ def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None):
         (line, project) for project, (text, _, _) in targets.items()
         for line in text.splitlines()
     ]
+    pieces = select_outcomes(encoder, pieces)
     names = project_names(c, user.name, allowed, targets)
     decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True, hint=hint)
     groups = {}

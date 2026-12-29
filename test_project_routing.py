@@ -283,6 +283,20 @@ class ProjectRoutingTest(unittest.TestCase):
             profiles[KB] = [(0.91,)]
             self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], KB)
 
+    def test_short_semantics_and_private_intent(self):
+        line = "保留个人隐私隔离和敏感信息过滤。"
+        self.assertFalse(routing.private_intent(line))
+        for extra in ("请勿共享。", "我的个人隐私隔离记录。", "个人隐私：不公开。"):
+            self.assertTrue(routing.private_intent(line + "\n" + extra))
+        model = Mock()
+        pieces = [(line, PERSONAL), ("重复请求只执行一次。", PERSONAL), ("日志和缓存。", PERSONAL)]
+        with patch.object(routing, "summary_examples", return_value=([(1, 0)], [(0, 1)])), \
+                patch.object(routing, "unit", side_effect=lambda x: x):
+            model.embed.return_value = [(1, 0), (1, 0), (0, 1)]
+            self.assertEqual(routing.select_outcomes(model, pieces), pieces[:2])
+            model.embed.side_effect = ValueError("离线")
+            self.assertEqual(routing.select_outcomes(model, pieces), pieces[:1])
+
     def test_policy_outcome_inherits_but_proposal_stays_private(self):
         rows = [("Hahah 已上线", MEMORY),
                 ("优化项目归类，向量模型相关说明能正确关联主项目。", PERSONAL),

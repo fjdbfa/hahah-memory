@@ -22,6 +22,19 @@ PRIVATE_INTENT = re.compile(
     r"|\b(?:private note|personal only|for my eyes only|do not share|keep (?:this |it )?private)\b",
     re.IGNORECASE,
 )
+# 仅排除完整的防护机制陈述，不放宽含本人信息、附加内容或保密要求的行。
+_PROTECTION = re.compile(
+    r"(?:继续|仍然)?(?:保留|维持|启用|加强|支持)个人隐私隔离(?:机制)?"
+    r"(?:[和及与、](?:敏感信息|敏感数据)(?:过滤|脱敏))?[。.]?"
+)
+
+
+def private_intent(text: str) -> bool:
+    """逐行检查，防护机制说明不能抵消同轮其他行的隐私要求。"""
+    return any(PRIVATE_INTENT.search(line) and not _PROTECTION.fullmatch(line.strip())
+               for line in text.splitlines())
+
+
 PERSONAL_PREFERENCE = re.compile(
     r"(?:个人|我的|用户)(?:长期)?偏好|(?:我|用户)(?:更|通常|一直)?(?:喜欢|习惯|偏好)"
     r"|(?:我希望|对我来说|我比较|我倾向).{0,16}(?:回答|回复|称呼|沟通|阅读|字体|配色)"
@@ -70,7 +83,7 @@ def _scope(content: str, labels: set[str], layer: str, semantic: str, sensitive:
     preference = bool(labels & PREFERENCE_TAGS or PERSONAL_PREFERENCE.search(content))
     if sensitive:
         privacy = "疑似含敏感值，建议移除明文"
-    elif labels & PRIVATE_TAGS or PRIVATE_INTENT.search(content):
+    elif labels & PRIVATE_TAGS or private_intent(content):
         privacy = "含个人信息或保密要求"
     elif preference:
         privacy = "涉及个人偏好"

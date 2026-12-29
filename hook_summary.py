@@ -5,7 +5,7 @@ import unicodedata
 
 MAX_RESULT = 640
 MAX_INPUT = 16384
-MAX_LINES = 6
+MAX_LINES = 8
 SENSITIVE = re.compile(
     r"密[钥码]|口令|令牌|凭[据证]|私钥|连接串|访问码|验证码|授权码|签名链接|身份证|手机号|"
     r"password|passwd|secret|api[_ -]?key|private.key|bearer|cookie|authorization|"
@@ -146,7 +146,7 @@ def filtered_lines(message: str, *, for_routing: bool = False):
         yield line
 
 
-# 独立标题不占用六行配额。带数字、状态或结论的行继续按正文判断。
+# 独立标题不占用八行配额。带数字、状态或结论的行继续按正文判断。
 _HEADING = re.compile(
     r"^(?:[一二三四五六七八九十0-9]+[、.．]\\s*)?(?:本次|线上|本轮|上轮|部署后)?(?:对话)?"
     r"(?:回放|回归|上线|部署|接口|功能|验收|性能|验证|测试|检查|升级|修复|优化|改动){1,3}"
@@ -155,11 +155,35 @@ _HEADING = re.compile(
 _SHORT_CHANGE = re.compile(r"(?:优化|改进|修复|调整|完善|增强).{0,12}(?:归类|分流|路由|摘要|匹配|识别|索引|过滤|检索)")
 
 
+# 技术对象和动作可以前后互换。标题只列主题，没有动作或状态。
+_OBJECT = re.compile(r"隐私|敏感信息|权限|鉴权|登录|缓存|日志|密文|签名|证书|并发|备份|限流|熔断|重试|队列|连接|锁|超时|令牌|数据|请求|幂等|回滚|校验|隔离|脱敏|去重")
+_ACTION = re.compile(r"保留|维持|支持|开启|启用|禁用|关闭|增加|移除|取消|阻止|禁止|拦截|修正|改用|切换|允许|跳过|自动|生效|失效|就绪|正常|恢复|超时|降级|重试|回滚|去重|加密|脱敏|隔离|丢失|可用|拒绝")
+_LABEL = re.compile(r"(?:结果|明细|概览|报告|清单|总结|说明|情况|指南|方案|步骤|进展|详情|注意事项)[：:。]?$")
+
+
+def short_outcome(line: str) -> bool:
+    """仅把同一陈述中不重叠的对象和动作视为短成果。"""
+    subjects = list(_OBJECT.finditer(line)) + list(TECHNICAL.finditer(line))
+    return any(a.end() <= b.start() or b.end() <= a.start()
+               for a in subjects for b in _ACTION.finditer(line))
+
+
+def semantic_candidate_line(line: str) -> bool:
+    """只把已通过安全检查、具备技术语境的短陈述交给本地模型复核。"""
+    return bool(line.endswith(("。", ".", "！")) and (TECHNICAL.search(line) or _OBJECT.search(line))
+                and not _LABEL.search(line))
+
+
 def summarize(message: str, include_general: bool = False) -> str:
-    """选取至多六条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
+    """选取至多八条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
     clean = []
     for line in filtered_lines(message):
-        if not 5 <= len(line) <= MAX_RESULT or _HEADING.fullmatch(line):
+        if len(line) > MAX_RESULT or _HEADING.fullmatch(line) or line.endswith(("：", ":")):
+            continue
+        if _LABEL.search(line) and not re.search(r"已|成功|失败|通过|[，,：:]|(?:以上|上述|以下|这些)(?:均|都)?(?:为|是|来自)", line):
+            continue
+        compact = include_general and (short_outcome(line) or semantic_candidate_line(line))
+        if len(line) < 5 and not compact:
             continue
         spans = INLINE.findall(line)
         prose = INLINE.sub("字段", line)
@@ -174,7 +198,7 @@ def summarize(message: str, include_general: bool = False) -> str:
             len(line) >= 25 or re.search(r"[^，,；;。]{3,}[，,；;][^，,；;。]{3,}", line)
         )
         substantive = include_general and (usage or policy or _SHORT_CHANGE.search(line) or statement)
-        if (RESULT.search(line) or technical or substantive) and line not in clean:
+        if (RESULT.search(line) or technical or substantive or compact) and line not in clean:
             clean.append(line)
         if len(clean) == MAX_LINES:
             break

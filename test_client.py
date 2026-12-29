@@ -126,20 +126,20 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("密码", str(self.requests))
 
     def test_local_clue_never_copies_table_or_extra_lines(self):
-        """标题或表格即使在第六条之后也能提供标识，发往后台的文字只有摘要。"""
+        """标题或表格即使在第八条之后也能提供标识，发往后台的文字只有摘要。"""
         self.config.update(default_private_project="codex-local-personal", route_by_content=True,
                            semantic_project_routing=True, routing_aliases={"demo": ["星图平台"]})
-        results = "\n".join(f"已完成第{i}项回归测试。" for i in range(6))
+        results = "\n".join(f"已完成第{i}项回归测试。" for i in range(8))
         for clue in ("| 项目 | 星图平台 | 内部详单 |", "归属 | 星图平台 | 已完成内部检查", "### 星图平台"):
             with self.subTest(clue=clue):
                 self.run_event(hook_event_name="Stop", turn_id="fixture-turn",
-                               last_assistant_message=results + "\n" + clue + "\n第七行已完成复测。")
+                               last_assistant_message=results + "\n" + clue + "\n第九行已完成复测。")
                 payload = self.requests[-1][1]
                 self.assertEqual(payload["turn_project"], "demo")
                 self.assertEqual(payload["routes"][0]["summary"], results)
                 self.assertNotIn("星图平台", str(payload))
                 self.assertNotIn("内部", str(payload))
-                self.assertNotIn("第七行", str(payload))
+                self.assertNotIn("第九行", str(payload))
         self.requests.clear()
         self.run_event(hook_event_name="Stop", turn_id="fixture-turn",
                        last_assistant_message="项目 | 星图平台已完成部署\n---|---\n| 已通过 | 验收 |")
@@ -204,6 +204,11 @@ class AdapterTest(unittest.TestCase):
                 line = "星图平台已完成验证，" + fragment
                 self.assertEqual(summarize(line, include_general=True), "")
                 self.assertIsNone(client.turn_project(line, {"/demo": "demo"}, {"demo": ["星图平台"]}, "private"))
+
+    def test_concise_technical_lines(self):
+        good = ["以上为合成样本测试结果。", "保留个人隐私隔离和敏感信息过滤。", "缓存生效", "索引就绪", "重复请求只执行一次。"]
+        noise = ["**回放测试结果**", "### 接口测试报告", "日志配置：", "缓存生效，密码=synthetic_value"]
+        self.assertEqual(summarize("\n".join(noise + good), True).splitlines(), good)
 
     def test_compact_outcomes_without_keywords(self):
         lines = ["优化整轮项目继承，技术明细跟随明确的主项目。", "保留简短的技术成果，过滤无实际内容的标题。"]
