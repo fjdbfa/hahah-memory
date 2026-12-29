@@ -193,6 +193,7 @@ class ProjectRoutingTest(unittest.TestCase):
             ("例如，生产数据库已完成备份。", PERSONAL),
             ("本次演示讲解如何避免将测试数据写入线上数据库。", PERSONAL),
             ("不确定归属的服务器已经重启成功。", PERSONAL),
+            ("计划用测试副本验证一遍，具体项目还没确定。", PERSONAL),
         )
         for text, expected in cases:
             with self.subTest(text=text):
@@ -250,38 +251,37 @@ class ProjectRoutingTest(unittest.TestCase):
         for hint in (MEMORY, {}, [KB], "unknown", PERSONAL, None):
             self.assertEqual(topics([detail], hint, {KB}), [PERSONAL])
 
-    def test_semantic_detail_requires_a_clear_topic_and_margin(self):
-        """同样的向量只在有主项目且明细胜过竞争类别时生效，不能把私人行变为项目行。"""
-        encoder = Mock()
-        encoder.embed.side_effect = lambda texts: [b"sample"] * len(texts)
-        primary = ("Hahah 已完成发布。", MEMORY)
-        detail = ("拿历史输入在副本上重新跑了一次。", PERSONAL)
-        unrelated = ("我重新看了昨晚的赛事回放。", PERSONAL)
-        private = ("在副本里核对的数据请勿共享。", PERSONAL)
+    def test_main_is_default_unless_an_independent_topic_wins(self):
+        """弱关联仍继承；独立事项、其他项目、不可写项目和模型故障不泄漏。"""
+        model = Mock()
+        model.embed.side_effect = lambda texts: [b"sample"] * len(texts)
+        lines = [("Hahah 已上线。", MEMORY), ("352 已补齐遗漏短句。", PERSONAL),
+                 ("本机已安装 BGE 向量模型，不额外消耗 Token。", PERSONAL),
+                 ("这句请勿共享。", PERSONAL), ("我重新看了昨晚的赛事回放。", PERSONAL)]
         profiles = {MEMORY: [(0.4,)], KB: [(0.4,)], PERSONAL: [(0.5,)]}
+
+        def classify(allowed=ALLOWED):
+            return classify_lines(model, lines, allowed, same_turn=True)
+
         with (
             patch.object(routing, "unit", return_value=(1.0,)),
             patch.object(routing, "profile_vectors", return_value=profiles),
-            patch.object(routing, "independent_vectors", return_value=[(0.4,)]),
-            patch.object(routing, "detail_vectors", return_value=[(0.73,)]) as vectors,
+            patch.object(routing, "independent_vectors", return_value=[(0.4,)]) as independent,
+            patch.object(routing, "detail_vectors", return_value=[(0.31,)]) as vectors,
         ):
-            rows = [primary, detail, unrelated, private]
-            result = classify_lines(encoder, rows, ALLOWED, same_turn=True)
-            self.assertEqual(result[1:], [(MEMORY, "route-turn"), (PERSONAL, "route-personal"),
-                                          (PERSONAL, "route-personal")])
-            vectors.assert_called_once()
-            self.assertEqual(classify_lines(encoder, [detail], ALLOWED, same_turn=True)[0][0], PERSONAL)
-            with patch.object(routing, "independent_vectors", return_value=[(0.85,)]):
-                self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
+            self.assertEqual(classify()[1:], [(MEMORY, "route-turn")] * 2 + [(PERSONAL, "route-personal")] * 2)
+            self.assertEqual(classify_lines(model, lines[1:2], ALLOWED, same_turn=True)[0][0], PERSONAL)
+            independent.return_value = [(0.85,)]
+            self.assertEqual(classify()[1][0], PERSONAL)
+            independent.return_value = [(0.4,)]
             profiles[PERSONAL] = [(0.69,)]
-            self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
+            self.assertEqual(classify()[1][0], PERSONAL)
             profiles[PERSONAL] = [(0.5,)]
-            vectors.return_value = [(0.61,)]
-            self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
             vectors.side_effect = ValueError("模型不可用")
-            self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
+            self.assertEqual(classify()[1][0], PERSONAL)
             profiles[KB] = [(0.91,)]
-            self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], KB)
+            self.assertEqual(classify()[1][0], KB)
+            self.assertEqual(classify({MEMORY})[1][0], PERSONAL)
 
     def test_short_semantics_and_private_intent(self):
         line = "保留个人隐私隔离和敏感信息过滤。"

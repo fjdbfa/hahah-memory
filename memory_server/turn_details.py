@@ -20,11 +20,6 @@ DELIVERY_EXAMPLES = (
     "本次更新了处理流程，将提取的线索用于判断内容归属，原文不上传。",
     "新版本在本机完成分析，保留过滤后的摘要，没有产生额外的模型调用费用。",
 )
-_ENGINEERING = re.compile(
-    r"生产(?:库|数据|环境)|正式(?:库|环境)|副本|隔离环境|独立环境|历史(?:样本|输入|请求)|"
-    r"只读|只读取|线上(?:数据|现有|记录|接口|环境|服务)|测试数据|测试记忆|真实数据|"
-    r"回归|复测|索引|入库|摘要|钩子|归类|项目线索|处理流程"
-)
 _OFF_TOPIC = re.compile(r"演示|举例|假定|未确认|归属不清|培训|赛事|相册|购物|账单|日记|阅读笔记")
 
 # 词序和行首不作为依据。分句内的两个信号必须相关，不能用上句的“数据库”拼下句的“已备份”。
@@ -75,13 +70,8 @@ _PAIRS = (
 
 
 def independent_context(text: str) -> bool:
-    """独立事项和假设不借用同轮的语义证据。"""
-    return bool(_OFF_TOPIC.search(text) or _NON_RESULT.search(text))
-
-
-def semantic_candidate(text: str) -> bool:
-    """仅复核有工程语境的陈述，避免普通日程或假设仅凭相似度进入项目。"""
-    return bool(_ENGINEERING.search(text) and not _NON_RESULT.search(text) and not _OFF_TOPIC.search(text))
+    """识别明显独立的生活事项，假设语气本身不再否决主项目。"""
+    return bool(_OFF_TOPIC.search(text))
 
 
 def is_delivery_detail(text: str) -> bool:

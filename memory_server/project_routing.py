@@ -8,7 +8,7 @@ from hook_summary import RESULT, semantic_candidate_line, short_outcome
 from memory_semantics import unit
 
 from .assessment import PERSONAL_PREFERENCE, private_intent
-from .turn_details import DELIVERY_EXAMPLES, is_delivery_detail, semantic_candidate, independent_context
+from .turn_details import DELIVERY_EXAMPLES, is_delivery_detail, independent_context
 
 PERSONAL = "codex-local-personal"
 PROFILES = {
@@ -59,7 +59,7 @@ MAIN_SUBJECT = re.compile(r"(?:本轮|本次|这次)?(?:主项目|主线|主要�
 OTHER_WORK = re.compile(
     r"(?:另一个(?:独立)?|其他|其它|别的|无关的?|未命名)(?:项目|工程|系统|服务)|项目未定|项目不明|归属未定"
 )
-UNKNOWN_OWNER = re.compile(r"(?:计划|建议|准备|假设|如果).{0,10}讨论.{0,32}(?:过滤|脱敏|拦截)|(?:项目|归属)(?:不明|待定|未确认|待确认|不确定)|不确定归属|未确定归属")
+UNKNOWN_OWNER = re.compile(r"(?:计划|建议|准备|假设|如果).{0,10}讨论.{0,32}(?:过滤|脱敏|拦截)|(?:项目|归属)(?:还|尚|暂)?(?:不明|待定|未确认|待确认|不确定|未确定|没确定|没有确定|没定)|不确定归属|未确定归属")
 # 未点名的演示和教材不是项目成果，须在逐行向量分类和明细关联之前排除。
 ILLUSTRATION = re.compile(r"演示(?:如何|讲解|说明)|(?:培训|教学|教程|讲解).{0,12}(?:示范|如何|怎么|示例)|仅作演示")
 PERSONAL_CONTEXT = re.compile(
@@ -182,18 +182,6 @@ def similarity(point, refs):
     return max(sum(x * y for x, y in zip(point, ref, strict=True)) for ref in refs)
 
 
-def follows_project(encoder, text, point, profiles, main):
-    """明细须明显强于个人或其他项目的解释。分数是余弦相似度，并非归属概率。"""
-    if not semantic_candidate(text):
-        return False
-    try:
-        score = similarity(point, detail_vectors(encoder))
-    except (ValueError, RuntimeError, OSError):
-        return False
-    competing = max(value for project, value in profiles.items() if project != main)
-    return score >= 0.65 and score - competing >= 0.08
-
-
 @lru_cache(maxsize=4)
 def independent_vectors(encoder):
     """只缓存固定反例，防止日常记录或一般讲解借用工程上下文。"""
@@ -209,59 +197,56 @@ def independent_vectors(encoder):
     return tuple(unit(vector) for vector in vectors)
 
 
-def inherits_turn(encoder, text, point, context, scores, main):
-    """用同轮已确定的主项目陈述及通用工程示例，复核没有独立主题的内容。"""
-    if not context or independent_context(text):
-        return False
+def turn_destination(encoder, text, point, scores, main, allowed):
+    """主项目已确认时，只有独立主题的强证据才拆分，禁止向无权项目写入。"""
+    if independent_context(text):
+        return PERSONAL, False
+    # 比较所有已知主题，防止无权或归档项目的内容被转给主项目。
+    ranked = sorted(((value, key) for key, value in scores.items()), reverse=True)
+    score, winner = ranked[0]
+    gap = score - ranked[1][0] if len(ranked) > 1 else 0
+    if winner != main and score >= 0.65 and gap >= 0.08:
+        return (winner if winner in allowed else PERSONAL), False
     try:
-        engineering = similarity(point, detail_vectors(encoder))
-        related = similarity(point, context)
         independent = similarity(point, independent_vectors(encoder))
+        engineering = similarity(point, detail_vectors(encoder))
     except (ValueError, RuntimeError, OSError):
-        return False
-    competing = max(independent, *(value for key, value in scores.items() if key != main))
-    # 语义接近整轮主题时允许弱一些的工程线索，但不能压过个人或其他项目。
-    evidence = engineering + min(0.015, max(0.0, related - engineering) / 2)
-    return evidence >= 0.63 and evidence - competing >= 0.06
+        return PERSONAL, False
+    if independent >= 0.68 and independent - engineering >= 0.055:
+        return PERSONAL, False
+    return main, True
 
 
-def vector_decisions(encoder, lines, allowed, main=None, anchors=()):
-    """只为无明确项目名的摘要编码，返回项目及是否依赖本轮主题。模型不可用时保留私有。"""
+def vector_decisions(encoder, lines, allowed, main=None):
+    """有主项目时识别例外，否则逐行找归属。模型不可用的未判定内容仍保留私有。"""
     if not lines:
         return []
     fallback = [(PERSONAL, False)] * len(lines)
     try:
         profiles = profile_vectors(encoder)
-        # 单次批量编码，仅用已经过滤且归属明确的行构成上下文，避免待判行自我匹配。
         batch = [text for text, _ in lines]
-        if anchors:
-            batch.append("\n".join(sorted(set(anchors))))
         vectors = encoder.embed(batch)
     except (ValueError, RuntimeError, OSError):
         return fallback
     if len(vectors) != len(batch):
         return fallback
     result = []
-    context = [unit(vectors[-1])] if anchors else []
-    for (text, previous), vector in zip(lines, vectors[:len(lines)], strict=True):
+    for (text, previous), vector in zip(lines, vectors, strict=True):
         point = unit(vector)
         by_project = {project: similarity(point, refs) for project, refs in profiles.items()}
+        if main in allowed and main != PERSONAL:
+            result.append(turn_destination(encoder, text, point, by_project, main, allowed))
+            continue
         scores = sorted(
             ((value, p) for p, value in by_project.items() if p == PERSONAL or p in allowed),
             reverse=True,
         )
         score, winner = scores[0]
         gap = score - scores[1][0] if len(scores) > 1 else 0
-        if main in allowed and main != PERSONAL and inherits_turn(
-            encoder, text, point, context, by_project, main
-        ):
-            result.append((main, True))
-        elif winner != PERSONAL and (
+        if winner != PERSONAL and (
             (previous == winner and score >= 0.48 and gap >= 0.035) or (score >= 0.54 and gap >= 0.075)
         ):
             result.append((winner, False))
-        elif not anchors and main in allowed and main != PERSONAL and follows_project(encoder, text, point, by_project, main):
-            result.append((main, True))
         else:
             result.append((PERSONAL, False))
     return result
@@ -331,8 +316,7 @@ def turn_topics(encoder, lines, texts, named, allowed, hint=None):
     check_turn = no_names and main is None and bool(details) and bool(pending)
     if check_turn and len(pending) > 1:
         batch.append(("\n".join(sorted(texts[i] for i in pending)), PERSONAL))
-    anchors = [text for text, topic in zip(texts, topics, strict=True) if main and topic == main]
-    inferred = vector_decisions(encoder, batch, allowed, main, anchors)
+    inferred = vector_decisions(encoder, batch, allowed, main)
     for i, (project, follows_main) in zip(pending, inferred[:len(pending)], strict=True):
         topics[i] = project
         if follows_main:
