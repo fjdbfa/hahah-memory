@@ -280,6 +280,14 @@ class ProjectRoutingTest(unittest.TestCase):
             profiles[KB] = [(0.91,)]
             self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], KB)
 
+    def test_policy_outcome_inherits_but_proposal_stays_private(self):
+        rows = [("Hahah 已上线", MEMORY),
+                ("优化项目归类，向量模型相关说明能正确关联主项目。", PERSONAL),
+                ("正常讨论凭据、密钥、Token 不再误过滤，疑似真实敏感信息继续过滤。", PERSONAL),
+                ("计划讨论凭据不再误过滤的方案。", PERSONAL)]
+        result = classify_lines(self.offline, rows, ALLOWED, same_turn=True)
+        self.assertEqual([r[0] for r in result], [MEMORY, MEMORY, MEMORY, PERSONAL])
+
     def test_model_and_policy_details_follow_only_confirmed_work(self):
         lines = [("明细关联复用现有向量模型，不额外消耗 Token。", PERSONAL),
                  ("正常的用量说明会保留，疑似凭据继续过滤。", PERSONAL)]

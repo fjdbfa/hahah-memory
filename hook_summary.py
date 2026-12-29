@@ -146,11 +146,20 @@ def filtered_lines(message: str, *, for_routing: bool = False):
         yield line
 
 
+# 独立标题不占用四行配额。带数字、状态或结论的行继续按正文判断。
+_HEADING = re.compile(
+    r"^(?:[一二三四五六七八九十0-9]+[、.．]\\s*)?(?:本次|线上|本轮|部署后)?"
+    r"(?:回放|回归|上线|部署|接口|功能|验收|性能|验证|测试|检查|升级|修复|优化|改动){1,3}"
+    r"(?:结果|情况|总结|明细|报告|清单|概览|说明|内容)?[：:。]?$"
+)
+_SHORT_CHANGE = re.compile(r"(?:优化|改进|修复|调整|完善|增强).{0,12}(?:归类|分流|路由|摘要|匹配|识别|索引|过滤|检索)")
+
+
 def summarize(message: str, include_general: bool = False) -> str:
     """选取至多四条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
     clean = []
     for line in filtered_lines(message):
-        if not 5 <= len(line) <= MAX_RESULT:
+        if not 5 <= len(line) <= MAX_RESULT or _HEADING.fullmatch(line):
             continue
         spans = INLINE.findall(line)
         prose = INLINE.sub("字段", line)
@@ -160,7 +169,7 @@ def summarize(message: str, include_general: bool = False) -> str:
         # 有实质信息的短用量结论也可保存，仍须先通过整行敏感检查。
         usage = _TOKEN.search(line) and _USAGE.search(line)
         policy = _CREDENTIAL_TERM.search(line) and _POLICY.search(line)
-        substantive = include_general and (usage or policy or (len(line) >= 25 and re.search(r"[。！.]", line)))
+        substantive = include_general and (usage or policy or _SHORT_CHANGE.search(line) or (len(line) >= 25 and re.search(r"[。！.]", line)))
         if (RESULT.search(line) or technical or substantive) and line not in clean:
             clean.append(line)
         if len(clean) == MAX_LINES:

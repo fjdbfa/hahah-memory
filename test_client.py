@@ -205,6 +205,12 @@ class AdapterTest(unittest.TestCase):
                 self.assertEqual(summarize(line, include_general=True), "")
                 self.assertIsNone(client.turn_project(line, {"/demo": "demo"}, {"demo": ["星图平台"]}, "private"))
 
+    def test_substantive_lines_replace_headings(self):
+        change = "优化项目归类，向量模型相关说明能正确关联主项目。"
+        report = "回放测试结果：全部通过。"
+        raw = "\n".join(["**回放测试结果**", "### 一、验收情况：", change, report])
+        self.assertEqual(summarize(raw, True), change + "\n" + report)
+
     def test_credential_policy_is_not_a_credential_value(self):
         """允许正常策略描述，检查同一行中每个凭据词及短值。"""
         for line in (

@@ -34,7 +34,7 @@ _CHECK_RESULT = re.compile(r"通过|成功|失败|异常|正常|一致|跑完|�
 _SERVICE = re.compile(r"服务(?:端|器)?|进程|健康检查|向量索引|管理界面")
 _STATE = re.compile(r"运行正常|正常运行|恢复(?:正常|访问|运行|服务)|就绪|可用|已启动|返回\s*200|无异常")
 _MODULE = re.compile(
-    r"自动整理|向量索引|管理界面|自动入库|归类规则|匹配逻辑|判定逻辑|识别(?:规则|逻辑|机制|策略)|"
+    r"自动整理|向量索引|管理界面|自动入库|项目归类|归类规则|匹配逻辑|判定逻辑|识别(?:规则|逻辑|机制|策略)|"
     r"(?:明细|主题|项目|摘要|内容|语义|意图|归属)识别"
 )
 _CHANGE = re.compile(r"升级|优化|修复|验证|测试|重建|更新|改为|改用|调整为")
@@ -72,6 +72,11 @@ def semantic_candidate(text: str) -> bool:
 
 def is_delivery_detail(text: str) -> bool:
     """在规范化的摘要行中找相邻的工程信号，避免孤立动词或假设借用项目归属。"""
+    # “讨论某术语不再误过滤”描述已生效的行为，仅消除该处歧义，保留其他否决条件。
+    if _OFF_TOPIC.search(text):
+        return False
+    if _FILTER_OBJECT.search(text) and _FILTER_ACTION.search(text):
+        text = re.sub(r"讨论(?=[^。；，,]{1,32}(?:不再|不会再|仍会|继续|已能|已可)(?:被)?(?:误)?(?:过滤|脱敏|拦截|屏蔽|判为))", "", text)
     if _NON_RESULT.search(text):
         return False
     for clause in _BOUNDARY.split(text):
