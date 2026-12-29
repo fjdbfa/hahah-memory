@@ -262,6 +262,7 @@ class ProjectRoutingTest(unittest.TestCase):
         with (
             patch.object(routing, "unit", return_value=(1.0,)),
             patch.object(routing, "profile_vectors", return_value=profiles),
+            patch.object(routing, "independent_vectors", return_value=[(0.4,)]),
             patch.object(routing, "detail_vectors", return_value=[(0.73,)]) as vectors,
         ):
             rows = [primary, detail, unrelated, private]
@@ -270,6 +271,8 @@ class ProjectRoutingTest(unittest.TestCase):
                                           (PERSONAL, "route-personal")])
             vectors.assert_called_once()
             self.assertEqual(classify_lines(encoder, [detail], ALLOWED, same_turn=True)[0][0], PERSONAL)
+            with patch.object(routing, "independent_vectors", return_value=[(0.85,)]):
+                self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
             profiles[PERSONAL] = [(0.69,)]
             self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
             profiles[PERSONAL] = [(0.5,)]

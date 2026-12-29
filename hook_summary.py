@@ -5,7 +5,7 @@ import unicodedata
 
 MAX_RESULT = 640
 MAX_INPUT = 16384
-MAX_LINES = 4
+MAX_LINES = 6
 SENSITIVE = re.compile(
     r"密[钥码]|口令|令牌|凭[据证]|私钥|连接串|访问码|验证码|授权码|签名链接|身份证|手机号|"
     r"password|passwd|secret|api[_ -]?key|private.key|bearer|cookie|authorization|"
@@ -146,9 +146,9 @@ def filtered_lines(message: str, *, for_routing: bool = False):
         yield line
 
 
-# 独立标题不占用四行配额。带数字、状态或结论的行继续按正文判断。
+# 独立标题不占用六行配额。带数字、状态或结论的行继续按正文判断。
 _HEADING = re.compile(
-    r"^(?:[一二三四五六七八九十0-9]+[、.．]\\s*)?(?:本次|线上|本轮|部署后)?"
+    r"^(?:[一二三四五六七八九十0-9]+[、.．]\\s*)?(?:本次|线上|本轮|上轮|部署后)?(?:对话)?"
     r"(?:回放|回归|上线|部署|接口|功能|验收|性能|验证|测试|检查|升级|修复|优化|改动){1,3}"
     r"(?:结果|情况|总结|明细|报告|清单|概览|说明|内容)?[：:。]?$"
 )
@@ -156,7 +156,7 @@ _SHORT_CHANGE = re.compile(r"(?:优化|改进|修复|调整|完善|增强).{0,12
 
 
 def summarize(message: str, include_general: bool = False) -> str:
-    """选取至多四条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
+    """选取至多六条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
     clean = []
     for line in filtered_lines(message):
         if not 5 <= len(line) <= MAX_RESULT or _HEADING.fullmatch(line):
@@ -169,7 +169,11 @@ def summarize(message: str, include_general: bool = False) -> str:
         # 有实质信息的短用量结论也可保存，仍须先通过整行敏感检查。
         usage = _TOKEN.search(line) and _USAGE.search(line)
         policy = _CREDENTIAL_TERM.search(line) and _POLICY.search(line)
-        substantive = include_general and (usage or policy or _SHORT_CHANGE.search(line) or (len(line) >= 25 and re.search(r"[。！.]", line)))
+        # 两个相连的分句可完整表达动作和效果，不要求命中工程词表。
+        statement = re.search(r"[。！.]$", line) and (
+            len(line) >= 25 or re.search(r"[^，,；;。]{3,}[，,；;][^，,；;。]{3,}", line)
+        )
+        substantive = include_general and (usage or policy or _SHORT_CHANGE.search(line) or statement)
         if (RESULT.search(line) or technical or substantive) and line not in clean:
             clean.append(line)
         if len(clean) == MAX_LINES:

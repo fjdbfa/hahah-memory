@@ -4,6 +4,9 @@ import re
 
 # 只在已确认主项目的同轮摘要中使用。示例描述工程活动，不绑定具体项目名。
 DELIVERY_EXAMPLES = (
+    "本轮改进了处理逻辑，让相关的技术细节跟随主要任务。",
+    "留下有用的简短结论，忽略没有实际信息的章节标题。",
+    "历史样本评估的正确率达到百分之九十，少量结果被分到了其他类别。",
     "在隔离副本里重现这次请求，用只读方式复核生产数据，没有修改线上记录。",
     "验证时只读取已有数据，回放原来的操作步骤，未新增实际业务数据。",
     "拿历史样本在独立环境下重跑并核对结果，没有向正式库写入测试数据。",
@@ -63,6 +66,11 @@ _PAIRS = (
     (_SAMPLES, _MEASURE),
     (_CHOICE, _COMPONENT),
 )
+
+
+def independent_context(text: str) -> bool:
+    """独立事项和假设不借用同轮的语义证据。"""
+    return bool(_OFF_TOPIC.search(text) or _NON_RESULT.search(text))
 
 
 def semantic_candidate(text: str) -> bool:

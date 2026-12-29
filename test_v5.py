@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert req("stats")["total"] == 92
     req("stats", who="invalid", status=401)
     assert b"V5" in req("admin", who="invalid")
-    assert rpc("initialize")["serverInfo"]["version"] == "5.4.7"
+    assert rpc("initialize")["serverInfo"]["version"] == "5.4.8"
     assert len(rpc("tools/list")["tools"]) == 23
     assert len(rpc("tools/list", who="legacy")["tools"]) == 10
     # 实际回环 HTTP 长轮询，仅使用此脚本临时身份和合成记录。
