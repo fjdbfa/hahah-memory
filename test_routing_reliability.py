@@ -82,7 +82,9 @@ class RoutingReliabilityTest(unittest.TestCase):
 
             # 末行点明主项目，前面的通用部署成果应合入一条。另一个项目和私事各自保存。
             mixed = dict(routed, turn_id="turn-primary", routes=[
-                {"project": PERSONAL, "summary": "V6.7.2 已部署上线并同步 GitHub。\n周末已完成旅行计划。"},
+                {"project": PERSONAL, "summary": (
+                    "V6.7.2 已部署上线并同步 GitHub。\n发布之前，线上源码与数据库已备份。\n周末已完成旅行计划。"
+                )},
                 {"project": kb, "summary": "9598 知识库已更新网关配置。"},
                 {"project": project, "summary": "本轮主项目为 Hahah Memory，已完成归类优化。"},
             ])
@@ -100,7 +102,8 @@ class RoutingReliabilityTest(unittest.TestCase):
             main = scoped[project]
             self.assertIn("route-turn", main["tags"])
             self.assertEqual(main["importance"], 0.7)
-            self.assertEqual(len(main["content"].splitlines()), 2)
+            self.assertEqual(len(main["content"].splitlines()), 3)
+            self.assertIn("线上源码与数据库已备份", main["content"])
             self.assertIn("V6.7.2", main["content"])
             self.assertNotIn("旅行", main["content"])
             self.assertNotIn("9598", main["content"])

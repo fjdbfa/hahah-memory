@@ -10,6 +10,26 @@ MEMORY = "shared-memory"
 KB = "codex-local-kb95598"
 ALLOWED = {MEMORY, KB}
 
+# 同轮出现明确主项目后，交付明细不应受前缀、语序或分组顺序影响。
+DELIVERY_CASES = (
+    "线上源码、数据库及文件原件已备份，服务运行正常。",
+    "在发布之前，已备份生产库、源码和配置。",
+    "今天凌晨已对生产数据库执行了完整备份。",
+    "现已为应用配置和源代码创建快照。",
+    "校验通过的是这次生成的数据库备份。",
+    "原件与配置文件已经完成备份校验。",
+    "本次在生产环境完成了新版本部署。",
+    "服务重启后，线上健康检查全部通过。",
+    "目前服务已恢复正常运行。",
+    "最新代码已经推送到 GitHub。",
+    "GitHub 上的提交已和线上版本同步。",
+    "在隔离副本上，回归用例已全部通过。",
+    "验收结果显示，全部 36 项测试均已通过。",
+    "刚刚跑完的 12 组回放测试全部成功。",
+    "校验结果：生产库和文件原件的校验和一致。",
+    "同步完成后，服务端重启成功。",
+)
+
 # 与旧基准分开计数。每条只有一个预期归属，独立样本之间不能继承主题。
 NAME_CASES = {
     MEMORY: [
@@ -142,6 +162,61 @@ class ProjectRoutingTest(unittest.TestCase):
         lines[3] = ("部署后更新我的账号，请勿共享。", PERSONAL)
         result = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
         self.assertEqual([p for p, _ in result], [MEMORY, MEMORY, KB, PERSONAL])
+
+    def test_delivery_details_need_a_main_project(self):
+        """有明确主项目才能继承。无主题、并列和归档候选不会放宽权限。"""
+        hahah = ("Hahah 已完成版本升级。", MEMORY)
+        kb = ("9598 知识库已完成接口修复。", KB)
+        for text in DELIVERY_CASES:
+            with self.subTest(text=text):
+                row = (text, PERSONAL)
+                for topic in (hahah, kb):
+                    routed = classify_lines(self.offline, [row, topic], ALLOWED, same_turn=True)
+                    self.assertEqual(routed[0], (topic[1], "route-turn"))
+                for lines in ([row], [row, hahah, kb]):
+                    self.assertEqual(classify_lines(self.offline, lines, ALLOWED, same_turn=True)[0],
+                                     (PERSONAL, "route-personal"))
+                denied = classify_lines(self.offline, [row, hahah], {KB}, same_turn=True)
+                self.assertEqual(denied, [(PERSONAL, "route-personal")] * 2)
+
+    def test_delivery_words_do_not_override_exceptions(self):
+        """真实主项目不吸收其他项目、个人备份、纯举例和表示未定归属的内容。"""
+        cases = (
+            ("9598 知识库的源码已备份。", KB),
+            ("小助手在 Nacos 上的服务重启成功。", KB),
+            ("另一个项目的生产数据库已备份。", PERSONAL),
+            ("周末已备份家庭服务器的数据库。", PERSONAL),
+            ("个人网站源码已完成备份。", PERSONAL),
+            ("我的相册已备份，服务恢复正常。", PERSONAL),
+            ("原件已备份，请勿共享。", PERSONAL),
+            ("例如，生产数据库已完成备份。", PERSONAL),
+            ("不确定归属的服务器已经重启成功。", PERSONAL),
+        )
+        for text, expected in cases:
+            with self.subTest(text=text):
+                lines = [("本轮主项目是 Hahah。", MEMORY), (text, PERSONAL)]
+                self.assertEqual(classify_lines(self.offline, lines, ALLOWED, same_turn=True)[1][0], expected)
+
+    def test_unrelated_signals_are_not_joined(self):
+        """孤立词、假设以及跨句凑出的关键词都不能借用同轮的项目。"""
+        model = Mock()
+        model.embed.return_value = []
+        for text in ("今天讨论数据库备份方案。", "如果服务重启成功就通知我。", "数据库文档已更新。照片已备份。",
+                     "明天计划部署服务。", "已经确认一切正常。", "会上提了一下备份。"):
+            with self.subTest(text=text):
+                lines = [("Hahah 已升级。", MEMORY), (text, PERSONAL)]
+                self.assertEqual(classify_lines(model, lines, ALLOWED, same_turn=True)[1][0], PERSONAL)
+
+    def test_routing_policy_and_unassigned_work_are_distinct(self):
+        """说明自动归类行为的句子属于记忆系统，未知项目的备份仍保持私有。"""
+        lines = [
+            ("Hahah 已部署新版。", MEMORY),
+            ("多个项目分别归类，归属不明时存入私有个人记忆。", PERSONAL),
+            ("归属不明的生产数据库已经完成备份。", PERSONAL),
+            ("另一个项目的自动记忆已完成备份。", PERSONAL),
+        ]
+        results = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
+        self.assertEqual([topic for topic, _ in results], [MEMORY, MEMORY, PERSONAL, PERSONAL])
 
     def test_main_project_is_not_selected_by_order_or_duplicate_votes(self):
         lines = [

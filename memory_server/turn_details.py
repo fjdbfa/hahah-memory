@@ -1,0 +1,56 @@
+"""识别同轮工程明细。只判断是否能跟随主项目，不指定项目、权限或重要度。"""
+
+import re
+
+# 词序和行首不作为依据。分句内的两个信号必须相关，不能用上句的“数据库”拼下句的“已备份”。
+_BOUNDARY = re.compile(r"[。！？!?；;，,\n]|\.(?=\s|$)")
+_NON_RESULT = re.compile(
+    r"假如|如果|假设|打算|计划|预计|下一步|准备|拟于|待定|待确认|是否|能否|如何|怎么|"
+    r"讨论|建议|设想|教程|示例|文案|培训|说明书|备份方案|部署方案|发布说明"
+)
+_ARTIFACT = re.compile(r"源代码|源码|代码库|生产库|数据库|数据文件|原件|配置")
+_PRESERVATION = re.compile(r"备份|快照|打包留存|存档|还原|恢复|校验|完整性检查")
+_RELEASE = re.compile(r"部署|上线|发布|回滚|升级|重启|验收|切流")
+_RESULT = re.compile(r"已|完成|完毕|成功|失败|通过|生效|就绪|恢复正常|报错")
+_VERSION = re.compile(r"(?<![a-z0-9.])v?\d+(?:\.\d+){1,3}(?![a-z0-9.])|新版本|正式版")
+_CHECK = re.compile(r"测试|回归|回放|验收|评测|用例|健康检查|完整性检查|校验和")
+_CHECK_RESULT = re.compile(r"通过|成功|失败|异常|正常|一致|跑完|结果|达标|完成|全绿|无误|符合预期")
+_SERVICE = re.compile(r"服务(?:端|器)?|进程|健康检查|向量索引|管理界面")
+_STATE = re.compile(r"运行正常|正常运行|恢复(?:正常|访问|运行|服务)|就绪|可用|已启动|返回\s*200|无异常")
+_MODULE = re.compile(r"自动整理|向量索引|管理界面|自动入库")
+_CHANGE = re.compile(r"升级|优化|修复|验证|测试|重建|更新")
+_REPOSITORY = re.compile(r"github|远端仓库|远程仓库|代码仓库|代码变更|提交记录|分支")
+_PUBLISH = re.compile(r"推送|同步|已提交|已合并|一致")
+_SAMPLES = re.compile(r"测试样本|合成样本|评测样本|回归样本|测试用例")
+_MEASURE = re.compile(r"\d+\s*(?:项|条|个|组|次|份|/)\s*\d*|结果|通过率")
+_CHOICE = re.compile(r"最终|继续|决定")
+_COMPONENT = re.compile(r"(?:保留|采用|使用).{0,40}(?:模型|检索|索引|服务端|架构|推理)")
+
+# 一条明细可以有多种表达方式，例如“已为源码创建快照”和“线上源码已备份”。
+_PAIRS = (
+    (_ARTIFACT, _PRESERVATION),
+    (_RELEASE, _RESULT),
+    (_RELEASE, _VERSION),
+    (_CHECK, _CHECK_RESULT),
+    (_SERVICE, _STATE),
+    (_MODULE, _CHANGE),
+    (_REPOSITORY, _PUBLISH),
+    (_SAMPLES, _MEASURE),
+    (_CHOICE, _COMPONENT),
+)
+
+
+def is_delivery_detail(text: str) -> bool:
+    """在规范化的摘要行中找相邻的工程信号，避免孤立动词或假设借用项目归属。"""
+    if _NON_RESULT.search(text):
+        return False
+    for clause in _BOUNDARY.split(text):
+        for subject, action in _PAIRS:
+            for match in subject.finditer(clause):
+                # 保留短枚举和修饰语的空间，长段落两端的信号不互相佐证。
+                if action.search(clause, max(0, match.start() - 32), match.end() + 32):
+                    return True
+        # 归纳一组发布事项时可能只列出步骤，没有“已完成”一类的结果词。
+        if len(clause) <= 48 and _RELEASE.search(clause) and _CHECK.search(clause) and _PRESERVATION.search(clause):
+            return True
+    return False
