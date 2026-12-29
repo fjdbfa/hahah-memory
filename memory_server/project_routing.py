@@ -226,7 +226,7 @@ def domain_topic(text, allowed):
     return matches[0]
 
 
-def turn_topics(encoder, lines, texts, named, allowed):
+def turn_topics(encoder, lines, texts, named, allowed, hint=None):
     """在同轮内先定主题，再处理逐行例外。通用结果只跟随主项目，不参与投票或独立向量猜测。"""
     main = primary_topic(texts, named)
     topics = list(named)
@@ -254,6 +254,9 @@ def turn_topics(encoder, lines, texts, named, allowed):
     no_names = not any(topic not in (None, PERSONAL) for topic in named)
     if no_names:
         main = primary_topic(texts, topics)
+        # 回复里被摘要过滤的标题或表格只补足缺失的主项目，不能覆盖正文证据或改变个人行。
+        if not contextual and isinstance(hint, str) and hint != PERSONAL and hint in allowed:
+            main = hint
     batch = [lines[i] for i in pending]
     check_turn = no_names and main is None and bool(details) and bool(pending)
     if check_turn and len(pending) > 1:
@@ -270,7 +273,7 @@ def turn_topics(encoder, lines, texts, named, allowed):
     return topics, contextual.union(details)
 
 
-def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False):
+def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False, hint=None):
     """客户端仅提交已过滤的摘要。独立样本使用逐行归类，真实同轮投递共用主项目。"""
     index = name_index(extra_names or {})
     texts = [normalize_name(text) for text, _ in lines]
@@ -285,7 +288,7 @@ def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False
             named.append(named_topic(text, previous, allowed, index))
 
     if same_turn:
-        topics, contextual = turn_topics(encoder, lines, texts, named, allowed)
+        topics, contextual = turn_topics(encoder, lines, texts, named, allowed, hint)
     else:
         pending = [line for line, topic in zip(lines, named, strict=True) if topic is None]
         inferred = iter(vector_topics(encoder, pending, allowed))
@@ -311,7 +314,7 @@ def route_lines(encoder, lines, allowed):
     return [project for project, _ in classify_lines(encoder, lines, allowed)]
 
 
-def route_turn(c, user, encoder, targets, candidates, archived):
+def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None):
     """对单轮已过滤摘要生成分组计划。每个空间只保留一组，交由原有事务机制去重并写入。"""
     allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
     pieces = [
@@ -319,7 +322,7 @@ def route_turn(c, user, encoder, targets, candidates, archived):
         for line in text.splitlines()
     ]
     names = project_names(c, user.name, allowed, targets)
-    decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True)
+    decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True, hint=hint)
     groups = {}
     reasons = {}
     # 客户端可能打乱分组顺序。归类依据按固定优先级合并，避免同一轮出现不同标签。

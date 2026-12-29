@@ -125,6 +125,44 @@ class AdapterTest(unittest.TestCase):
         self.assertIn("资料项目", last["summary"])
         self.assertNotIn("密码", str(self.requests))
 
+    def test_local_clue_never_copies_table_or_extra_lines(self):
+        """标题或表格即使在第四条之后也能提供标识，发往后台的文字只有摘要。"""
+        self.config.update(default_private_project="codex-local-personal", route_by_content=True,
+                           semantic_project_routing=True, routing_aliases={"demo": ["星图平台"]})
+        results = "\n".join(f"已完成第{i}项回归测试。" for i in range(4))
+        for clue in ("| 项目 | 星图平台 | 内部详单 |", "归属 | 星图平台 | 已完成内部检查", "### 星图平台"):
+            with self.subTest(clue=clue):
+                self.run_event(hook_event_name="Stop", turn_id="fixture-turn",
+                               last_assistant_message=results + "\n" + clue + "\n第五行已完成复测。")
+                payload = self.requests[-1][1]
+                self.assertEqual(payload["turn_project"], "demo")
+                self.assertEqual(payload["routes"][0]["summary"], results)
+                self.assertNotIn("星图平台", str(payload))
+                self.assertNotIn("内部", str(payload))
+                self.assertNotIn("第五行", str(payload))
+        self.requests.clear()
+        self.run_event(hook_event_name="Stop", turn_id="fixture-turn",
+                       last_assistant_message="项目 | 星图平台已完成部署\n---|---\n| 已通过 | 验收 |")
+        self.assertEqual(self.requests, [])
+
+    def test_hint_ambiguity_and_exclusions(self):
+        projects = {"/demo": "demo", "/other": "other"}
+        aliases = {"demo": ["星图平台", "Hahah", "同名项目"], "other": ["资料系统", "9598", "同名项目"]}
+        def hint(text):
+            return client.turn_project(text, projects, aliases, "personal")
+
+        for text in ("| 参考 | Hahah |", "| Hahah | 仅作示例 |", "顺便提及 Hahah", "| 同名项目 |",
+                     "| 星图平台 | 资料系统 |", "| 总计 | 9598 条 |", "> Hahah", "~~~\n| Hahah |\n~~~",
+                     "已完成 [查看](https://example.invalid/Hahah)", "| Hahah | 密钥已更新 |",
+                     "| Hahah | C:\\tmp\\demo |", "| HahahSuite |", "| 外部未知项目 |"):
+            with self.subTest(text=text):
+                self.assertIsNone(hint(text))
+        self.assertEqual(hint("| 迁移到 HAHAH | 成功 |"), "demo")
+        self.assertEqual(hint("| 主项目 | `Hahah` |"), "demo")
+        self.assertIsNone(hint("| 调用 | `/api/Hahah` |"))
+        self.assertEqual(hint("| 主项目 | 星图平台 |\n| 联调 | 资料系统 |"), "demo")
+        self.assertEqual(hint("## 9598 知识库"), "other")
+
     def test_unmapped_and_missing_ids(self):
         for data in (
             {"cwd": str(self.root)},

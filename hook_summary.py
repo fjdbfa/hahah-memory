@@ -30,22 +30,28 @@ API_ROUTE = re.compile(r"/(?:api|chat|rest|rpc|v[0-9]+)(?:/[a-z][a-z0-9_-]{0,29}
 STEPS = re.compile(r"^\d{1,2}[.)、]\s*")
 
 
-def summarize(message: str, include_general: bool = False) -> str:
-    """选取至多四条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
+def filtered_lines(message: str, *, for_routing: bool = False):
+    """只在本机判断项目时允许表格和短标题参与。两条路径共用敏感信息、链接和代码过滤。"""
     if not isinstance(message, str) or len(message) > MAX_INPUT:
-        return ""
-    clean = []
-    fenced = False
+        return
+    fence = ""
     for raw in message.splitlines():
-        if raw.lstrip().startswith(("```", "~~~")):
-            fenced = not fenced
+        stripped = raw.strip()
+        if fence:
+            if stripped.startswith(fence) and not stripped.strip(fence[0]):
+                fence = ""
             continue
-        if fenced or not raw.strip() or raw.lstrip().startswith((">", "|")):
+        opening = re.match(r"(?:\x60{3,}|~{3,})", stripped)
+        if opening:
+            fence = opening[0]
             continue
-        if len(raw) > MAX_RESULT * 3:
+        if not stripped or stripped.startswith(">") or len(raw) > MAX_RESULT * 3:
+            continue
+        # Markdown 表格可省略首尾竖线，含分隔符的行一律不写入摘要。
+        if "|" in raw and not for_routing:
             continue
         line = LINK.sub(r"\1", raw).replace("**", "").strip(" \t*#-•")
-        if SENSITIVE.search(line):
+        if not line or SENSITIVE.search(line) or "?" in line or "？" in line:
             continue
         spans = INLINE.findall(line)
         if any(not (IDENTIFIER.fullmatch(value) or API_ROUTE.fullmatch(value)) for value in spans):
@@ -53,8 +59,24 @@ def summarize(message: str, include_general: bool = False) -> str:
         prose = INLINE.sub("字段", line)
         if LOCAL_PATH.search(prose) or "\x60" in prose:
             continue
-        if not 5 <= len(line) <= MAX_RESULT or "?" in line or "？" in line:
+        if for_routing and raw.startswith(("    ", "\t")):
             continue
+        if for_routing and spans:
+            # 普通行不拿行内代码推断项目。表格中允许反引号标注的简单名称，不使用 API 路径。
+            if "|" not in raw:
+                continue
+            line = INLINE.sub(lambda m: m[1] if IDENTIFIER.fullmatch(m[1]) else " ", line)
+        yield line
+
+
+def summarize(message: str, include_general: bool = False) -> str:
+    """选取至多四条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
+    clean = []
+    for line in filtered_lines(message):
+        if not 5 <= len(line) <= MAX_RESULT:
+            continue
+        spans = INLINE.findall(line)
+        prose = INLINE.sub("字段", line)
         technical = len(line) >= 25 and (
             TECHNICAL.search(line) or (spans and (STEPS.match(line) or re.search(r"上传|下载|前端|后端|返回", line)))
         )

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 BASE = Path(__file__).resolve().parent
 if sys.flags.isolated:
     sys.path.insert(0, str(BASE))
-from hook_summary import summarize
+from hook_summary import filtered_lines, summarize
 
 EVENTS = {
     "SessionStart": "session_start",
@@ -152,14 +153,66 @@ def capture_attachments(data, config, project, post):
             print("attachment skipped:", type(error).__name__, file=sys.stderr)
 
 
-def route_summary(summary, projects, configured_names, fallback):
-    """只在摘要行明确指向一个已有项目时归类。模糊或混合的行留在个人空间。"""
+def project_names(projects, configured_names):
+    """仅从本机登记目录、桌面名称和别名生成候选，不用回复里的文本创建项目。"""
     names = {}
     for root, project in projects.items():
         names.setdefault(project, set()).update((Path(root).name, project))
     for project, aliases in configured_names.items():
         if project in names:
             names[project].update(aliases)
+    return names
+
+
+_WEAK_CONTEXT = re.compile(
+    r"顺便|顺带|提到|提及|参考|举例|例如|比如|借鉴|示例|仿照|类似|对比|比较|对照|无关|"
+    r"不属于|不涉及|并非|不是|未改动|没有改动|仅供|为例|假设|假如|候选|待确认|"
+    r"私事|个人安排|周末|家庭|私人|请保密|请勿共享|仅自己|个人偏好|"
+    r"\b(?:reference|example|mentioned|compare|private note)\b"
+)
+_MAIN_LABEL = re.compile(r"主项目|主线|本轮项目|本次项目|目标项目|主要任务")
+_NUMBER_CONTEXT = re.compile(r"项目|知识库|小助手|网关|接口|部署|升级|上线|联调|修复")
+
+
+def _normalized(text):
+    return " ".join(unicodedata.normalize("NFKC", text).casefold().split())
+
+
+def turn_project(message, projects, aliases, fallback):
+    """整轮线索只在内存中匹配。多个主题没有明确主次时不发送提示。"""
+    owners = {}
+    for project, names in project_names(projects, aliases).items():
+        if project == fallback:
+            continue
+        for value in names:
+            name = _normalized(value)
+            if 4 <= len(name) <= 80 or re.search(r"[\u4e00-\u9fff]{2}", name):
+                owners.setdefault(name, set()).add(project)
+    if not owners:
+        return None
+    alternatives = "|".join(re.escape(name) for name in sorted(owners, key=len, reverse=True))
+    pattern = re.compile(r"(?<![a-z0-9_])(?:" + alternatives + r")(?![a-z0-9_])")
+    found, focused = set(), set()
+    for line in filtered_lines(message, for_routing=True):
+        text = _normalized(line)
+        if _WEAK_CONTEXT.search(text):
+            continue
+        row = set()
+        for match in pattern.finditer(text):
+            name = match[0]
+            if name.isdigit() and not _NUMBER_CONTEXT.match(text[match.end():].lstrip()):
+                continue
+            row.update(owners[name])
+        found.update(row)
+        if _MAIN_LABEL.search(text):
+            focused.update(row)
+    choices = focused or found
+    return next(iter(choices)) if len(choices) == 1 else None
+
+
+def route_summary(summary, projects, configured_names, fallback):
+    """只在摘要行明确指向一个已有项目时归类。模糊或混合的行留在个人空间。"""
+    names = project_names(projects, configured_names)
     groups = {}
     for line in summary.splitlines():
         text = line.casefold()
@@ -244,6 +297,10 @@ def handle(data: dict, config: dict, post=request) -> dict:
             payload = dict(body, turn_id=turn, routes=routes)
             if config.get("semantic_project_routing") is True:
                 payload["semantic_projects"] = sorted(set(projects.values()))[:64]
+                # 仅附上本来就在候选列表中的标识。原始回复和表格不能进入请求或重试队列。
+                hint = turn_project(data.get("last_assistant_message"), projects, aliases, fallback)
+                if hint in payload["semantic_projects"]:
+                    payload["turn_project"] = hint
             if queued:
                 try:
                     submit(config, payload)

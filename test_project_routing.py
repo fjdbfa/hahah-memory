@@ -232,6 +232,22 @@ class ProjectRoutingTest(unittest.TestCase):
         result = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
         self.assertEqual([p for p, _ in result], [MEMORY, MEMORY, KB, MEMORY])
 
+    def test_external_clue_is_only_a_fallback_for_details(self):
+        """客户端提示不能覆盖业务归属、并列主语、无权项目或私人事项。"""
+        detail = ("本次已完成部署。", PERSONAL)
+        change = ("匹配逻辑改为联合识别条件。", PERSONAL)
+        personal = ("周末已完成家庭行程安排。", PERSONAL)
+        def topics(lines, hint, allowed=ALLOWED):
+            return [p for p, _ in classify_lines(self.offline, lines, allowed, same_turn=True, hint=hint)]
+
+        self.assertEqual(topics([detail, change, personal], MEMORY), [MEMORY, MEMORY, PERSONAL])
+        self.assertEqual(topics([detail, ("9598 知识库已升级", KB)], MEMORY), [KB, KB])
+        self.assertEqual(topics([detail, ("小助手已接入 Nacos", PERSONAL)], MEMORY), [KB, KB])
+        self.assertEqual(topics([detail, ("Hahah 已发布", MEMORY), ("9598 知识库已更新", KB)], MEMORY),
+                         [PERSONAL, MEMORY, KB])
+        for hint in (MEMORY, {}, [KB], "unknown", PERSONAL, None):
+            self.assertEqual(topics([detail], hint, {KB}), [PERSONAL])
+
     def test_no_subject_and_unavailable_subject_stay_private(self):
         lines = [
             ("V2.4 已部署上线。", PERSONAL),

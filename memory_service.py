@@ -213,7 +213,7 @@ def lifecycle(c, user, op, d):
             candidates = d.get("semantic_projects")
             archived = project_spaces.archived_projects(c)
             if plan is None and user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
-                targets = route_turn(c, user, encoder, targets, candidates, archived)
+                targets = route_turn(c, user, encoder, targets, candidates, archived, hint=d.get("turn_project"))
             if plan is None:
                 plan = project_spaces.turn_plan(c, task, targets)
             results = []

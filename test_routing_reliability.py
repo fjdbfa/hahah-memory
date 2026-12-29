@@ -111,7 +111,28 @@ class RoutingReliabilityTest(unittest.TestCase):
             self.assertEqual(scoped[PERSONAL]["layer"], "agent")
             self.assertIn("旅行", scoped[PERSONAL]["content"])
 
+            # 表格不写入请求，只给出候选标识。重试时更换提示也不能改变已保存的目标。
+            hinted = dict(routed, turn_id="table-topic", turn_project=project, routes=[
+                {"project": PERSONAL, "summary": "V6.9 已部署上线。\n匹配逻辑已改为多条件联合判断。"},
+            ])
+            first = service.dispatch(desktop, "task_complete", hinted)
+            retry = service.dispatch(desktop, "task_complete", dict(hinted, turn_project=kb))
+            self.assertEqual(first["ids"], retry["ids"])
+            self.assertFalse(retry["saved"])
+            self.assertEqual(len(first["ids"]), 1)
+            record = service.dispatch(admin, "list", {"project": project})["memories"]
+            item, = [r for r in record if r["id"] in first["ids"]]
+            self.assertEqual(item["content"], hinted["routes"][0]["summary"])
+            self.assertEqual(item["importance"], 0.7)
+            self.assertIn("route-turn", item["tags"])
+
             service.dispatch(admin, "project_manage", {"action": "archive", "project": project})
+            ignored = dict(hinted, project=PERSONAL, turn_id="archived-hint", routes=[
+                {"project": PERSONAL, "summary": "新版本上线成功，生产库已备份。"},
+            ])
+            hidden = service.dispatch(desktop, "task_complete", ignored)
+            rows = service.dispatch(admin, "list", {"project": PERSONAL})["memories"]
+            self.assertTrue(any(r["id"] in hidden["ids"] and r["layer"] == "agent" for r in rows))
             archived = dict(routed, project=PERSONAL, turn_id="named-archive", routes=[
                 {"project": PERSONAL, "summary": "Hahah Memory 已完成归档后的入口验证。"},
             ])

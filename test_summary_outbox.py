@@ -7,10 +7,33 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import summary_outbox as outbox
+import memory_client
 
 
 @unittest.skipUnless(sys.platform == "win32", "使用 Windows DPAPI")
 class SummaryQueueTest(unittest.TestCase):
+    def test_table_clue_queue_contains_only_id_and_filtered_summary(self):
+        """用合成事件检查解密后的负载，表格、原始回复、路径和敏感行都不能进入队列。"""
+        with tempfile.TemporaryDirectory() as tmp, patch.object(outbox, "BASE", Path(tmp)), patch.object(outbox, "kick"):
+            config = {
+                "endpoint": "https://fixture.invalid/memory", "key_env": "TEST_ONLY",
+                "projects": {tmp: "demo"}, "routing_aliases": {"demo": ["星图平台"]},
+                "queue_summaries": True, "semantic_project_routing": True,
+                "route_by_content": True, "default_private_project": "codex-local-personal",
+            }
+            event = {
+                "session_id": "offline-fixture", "turn_id": "turn", "cwd": tmp, "hook_event_name": "Stop",
+                "last_assistant_message": "已完成线上部署。\n| 星图平台 | 内部标记 |\n密码已更新。",
+            }
+            memory_client.handle(event, config, Mock(side_effect=AssertionError("禁止访问外网")))
+            job, = outbox.queue_path().glob("*.job")
+            packet = outbox.protect(job.read_bytes(), decrypt=True)
+            payload = json.loads(packet)["payload"]
+            self.assertEqual(payload["turn_project"], "demo")
+            self.assertEqual(payload["routes"][0]["summary"], "已完成线上部署。")
+            for excluded in ("星图平台", "内部标记", "密码", "last_assistant_message", tmp):
+                self.assertNotIn(excluded, str(payload))
+
     def test_persist_retry_acknowledge_and_deduplicate(self):
         config = {"endpoint": "https://fixture.invalid/memory", "key_env": "TEST_ONLY"}
         payload = {"session_id": "offline-fixture", "project": "demo", "turn_id": "turn",
