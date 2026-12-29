@@ -48,3 +48,43 @@ class RoutingReliabilityTest(unittest.TestCase):
             with self.assertRaises(Problem) as stale:
                 service.dispatch(admin,"memory_move",dict(move,project=PERSONAL))
             self.assertEqual(stale.exception.status,409)
+
+            # 同一隔离样本中检查桌面端多行投递。客户端遇到两个名称先回退个人，
+            # 服务端应只识别真正的主题，保留个人行，并复用已确定的重试计划。
+            project = "shared-memory"
+            kb = "codex-local-kb95598"
+            desktop = Principal("writer", {
+                "role": "writer", "projects": [project, kb, PERSONAL, target], "desktop_projects": True,
+            })
+            message = "Hahah Memory 已部署成功，顺带提到 9598 知识库。\n周末已完成个人预算整理。"
+            routed = dict(payload, project=project, turn_id="named-topic",
+                          semantic_projects=[project, kb, target],
+                          routes=[{"project": PERSONAL, "summary": message}])
+            result = service.dispatch(desktop, "task_complete", routed)
+            self.assertEqual(len(result["ids"]), 2)
+            self.assertEqual(service.dispatch(desktop, "task_complete", routed)["ids"], result["ids"])
+            shared = service.dispatch(admin, "list", {"project": project})["memories"]
+            self.assertEqual(len(shared), 1)
+            self.assertIn("route-name", shared[0]["tags"])
+            self.assertEqual(shared[0]["content"], message.splitlines()[0])
+            personal = service.dispatch(admin, "list", {"project": PERSONAL})["memories"]
+            self.assertTrue(any(r["content"] == message.splitlines()[1] and r["layer"] == "agent" for r in personal))
+            self.assertFalse(service.dispatch(admin, "list", {"project": kb})["memories"])
+
+            named = dict(routed, turn_id="managed-name", routes=[
+                {"project": PERSONAL, "summary": "移动验证空间已完成部署并测试通过。"},
+            ])
+            saved = service.dispatch(desktop, "task_complete", named)
+            row = service.dispatch(admin, "list", {"project": target})["memories"][0]
+            self.assertEqual(saved["ids"], [row["id"]])
+            self.assertEqual(row["layer"], "agent")
+            self.assertIn("route-name", row["tags"])
+
+            service.dispatch(admin, "project_manage", {"action": "archive", "project": project})
+            archived = dict(routed, project=PERSONAL, turn_id="named-archive", routes=[
+                {"project": PERSONAL, "summary": "Hahah Memory 已完成归档后的入口验证。"},
+            ])
+            hidden = service.dispatch(desktop, "task_complete", archived)
+            row = service.dispatch(admin, "list", {"project": PERSONAL})["memories"][0]
+            self.assertEqual(hidden["ids"], [row["id"]])
+            self.assertEqual(row["layer"], "agent")

@@ -27,7 +27,7 @@ from memory_server import (
     transfer,
 )
 from memory_server.access import Principal
-from memory_server.project_routing import PERSONAL, route_lines
+from memory_server.project_routing import PERSONAL, classify_lines, project_names
 from memory_server import project_spaces
 from hook_summary import summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
@@ -220,20 +220,18 @@ def lifecycle(c, user, op, d):
                 ]
                 groups = {}
                 reasons = {}
-                for (line, proposed), destination in zip(pieces, route_lines(encoder, pieces, allowed), strict=True):
+                names = project_names(c, user.name, allowed, targets)
+                decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True)
+                for (line, proposed), (destination, reason) in zip(pieces, decisions, strict=True):
                     if proposed in archived or destination in archived:
                         destination = PERSONAL
                         reason = "route-archived"
-                    elif destination == PERSONAL:
-                        reason = "route-personal"
-                    else:
-                        reason = "route-name" if destination == proposed else "route-vector"
                     groups.setdefault(destination, []).append(line)
-                    if destination not in reasons or reason in ("route-vector", "route-archived"):
+                    if destination not in reasons or reason in ("route-name", "route-archived"):
                         reasons[destination] = reason
-                names = {target: label for target, (_, label, _) in targets.items()}
+                labels = {target: label for target, (_, label, _) in targets.items()}
                 targets = {
-                    target: ("\n".join(lines)[:640], names.get(target), reasons[target])
+                    target: ("\n".join(lines)[:640], labels.get(target), reasons[target])
                     for target, lines in groups.items() if user.allowed(target)
                 }
             if plan is None:
