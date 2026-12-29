@@ -95,3 +95,37 @@ class DesktopFiles(unittest.TestCase):
                 inbox.schedule(self.event,self.config,"demo")
                 self.assertFalse(job.exists())
                 self.assertTrue(job.with_suffix(".done").exists())
+
+    def test_host_bytes_private_outside_scope(self):
+        payload = {"filename":"resume.pdf","content_base64":base64.b64encode(b"%PDF-synthetic").decode(),"layer":"project"}
+        event = dict(self.event,memory_attachments=[payload])
+        with patch.object(inbox,"authorized_bytes",side_effect=AssertionError):
+            item, = inbox.collect(event,self.config,"other")
+            self.assertEqual(item["layer"],"agent")
+            self.assertEqual(item["filename"],"resume.pdf")
+            self.assertEqual(item["content_base64"],payload["content_base64"])
+
+    def test_text_only_requires_consent(self):
+        config = dict(self.config,confirm_attachment_paths=True)
+        outside = self.root/"resume.pdf"
+        with patch.object(inbox,"ask_once") as ask:
+            self.assertFalse(list(inbox.collect(dict(self.event,prompt=str(outside)),config,"other")))
+            ask.assert_not_called()
+            self.assertFalse(list(inbox.collect(dict(self.event,prompt=header(outside)),config,"other")))
+            ask.assert_called_once()
+
+    def test_popup_result(self):
+        config = dict(self.config,confirm_attachment_paths=True)
+        path = self.root/"sample.pdf"
+        path.write_bytes(b"%PDF-demo")
+        (self.root/"client.local.json").write_text(json.dumps(config),encoding="utf8")
+        with patch.object(inbox,"BASE",self.root), patch.object(inbox.sys,"stdin") as stream, patch.object(inbox.ctypes.windll.user32,"MessageBoxW") as dialog, patch.object(inbox,"schedule") as enqueue:
+            stream.buffer.read.return_value = json.dumps(["sample-turn","demo",path.name,str(path),inbox.binding(config)]).encode()
+            dialog.return_value = 7
+            inbox.confirm_one()
+            enqueue.assert_not_called()
+            dialog.return_value = 6
+            inbox.confirm_one()
+            enqueue.assert_called_once()
+            item, = inbox.collect(*enqueue.call_args.args)
+            self.assertEqual(item["layer"],"agent")

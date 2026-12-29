@@ -117,17 +117,79 @@ def digest(text):
     return hashlib.sha256(text.encode("utf8")).hexdigest()
 
 
-def collect(event, config, project):
-    """只传文件名、内容和按项目区分的稳定来源摘要，永不上传路径或提示词。"""
-    scope = config["attachment_scopes"].get(project)
-    if not scope or not config.get("capture_attachments") or not event.get("turn_id"):
+def ask_once(event, config, project, name, raw):
+    """只为当前附件栏的单个文件请求许可。后台弹窗不占用宿主钩子超时。"""
+    path = Path(raw)
+    if (path.name != name or path.suffix[1:].lower() not in FORMATS
+            or not re.fullmatch(r"[A-Za-z]:[\\/][^:\x00-\x1f]+", raw)
+            or any(part.startswith(".") for part in path.parts[1:])
+            or any(not ch.isprintable() for ch in raw)):
         return
+    mark = digest(event["turn_id"] + os.path.normcase(raw))
+    directory = BASE / "pending-files"
+    marker = directory / (mark + ".asked")
+    try:
+        marker.touch(exist_ok=False)
+    except FileExistsError:
+        return
+    child = subprocess.Popen([sys.executable, "-I", "-B", str(BASE / "attachment_inbox.py"), "--confirm"],
+                             cwd=BASE, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
+    with child.stdin:
+        child.stdin.write(json.dumps([event["turn_id"], project, name, raw, binding(config)]).encode())
+
+
+def confirm_one():
+    """仅授权窗口中显示的路径一次，不持久扩展白名单。"""
+    turn, project, name, raw, target = json.loads(sys.stdin.buffer.read(16384))
+    message = "将以下附件上传至 Hahah 文件记忆？仅作者和管理员可见。\n\n" + raw
+    if ctypes.windll.user32.MessageBoxW(None, message, "Hahah · 确认本轮附件", 0x10000 | 0x100 | 0x24) != 6:
+        return
+    config = json.loads((BASE / "client.local.json").read_text("utf-8-sig"))
+    if target != binding(config) or not config.get("confirm_attachment_paths"):
+        return
+    data = authorized_bytes(name, raw, {"inbox": str(BASE / ".no-inbox"), "files": [raw]})
+    if data:
+        schedule({"turn_id": turn, "memory_attachments": [
+            {"filename": name, "content_base64": base64.b64encode(data).decode("ascii")}
+        ]}, config, project)
+
+
+def collect(event, config, project):
+    """宿主直接提供字节时优先使用。纯文字路径不得自行扩展授权。"""
+    if not config.get("capture_attachments") or not event.get("turn_id"):
+        return
+    items = event.get("memory_attachments")
+    if isinstance(items, list) and items:
+        for item in items[:8]:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("filename")
+            encoded = item.get("content_base64")
+            if (not isinstance(name, str) or not name.isprintable() or Path(name).name != name
+                    or Path(name).suffix[1:].lower() not in FORMATS or not isinstance(encoded, str)):
+                continue
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except ValueError:
+                continue
+            if 0 < len(data) <= MAX_SIZE:
+                yield {"project": project, "filename": name, "layer": "agent",
+                       "source_id": digest(project + "\n" + name + "\n" + hashlib.sha256(data).hexdigest()),
+                       "content_base64": encoded}
+        return
+    scope = config["attachment_scopes"].get(project)
+    if not scope and not config.get("confirm_attachment_paths"):
+        return
+    scope = scope or {"inbox": str(BASE / ".no-inbox"), "clipboard": True}
     text = event.get("prompt", "")
     if event.get("hook_event_name") == "Stop":
         text = current_message(event)
     for name, raw in mentions(text):
         try:
             data = authorized_bytes(name, raw, scope)
+            if not data and config.get("confirm_attachment_paths") and not PASTE.fullmatch(name):
+                ask_once(event, config, project, name, raw)
             if data:
                 yield {"project": project, "filename": name, "layer": "agent",
                        "source_id": digest(project + "\n" + os.path.normcase(raw)),
@@ -157,7 +219,7 @@ def protect(raw, decrypt=False):
 def binding(config):
     """服务端、作者配置或授权范围变化时阻止旧任务改投。"""
     return digest(json.dumps([config.get(k) for k in (
-        "endpoint", "key_env", "projects", "capture_attachments", "attachment_scopes"
+        "endpoint", "key_env", "projects", "capture_attachments", "attachment_scopes", "confirm_attachment_paths"
     )], sort_keys=True))
 
 
@@ -169,6 +231,9 @@ def schedule(event, config, project):
     directory.mkdir(exist_ok=True)
     if directory.resolve() != directory or not directory.is_dir():
         return
+    for receipt in directory.glob("*.asked"):
+        if time.time() - receipt.stat().st_mtime > 86400:
+            receipt.unlink(missing_ok=True)
     for item in collect(event, config, project):
         marker = digest(event["turn_id"] + item["source_id"])
         target = directory / (marker + ".job")
@@ -257,3 +322,6 @@ def drain():
 
 if __name__ == "__main__" and sys.argv[1:] == ["--drain"] and sys.platform == "win32":
     drain()
+
+if __name__ == "__main__" and sys.argv[1:] == ["--confirm"] and sys.platform == "win32":
+    confirm_one()

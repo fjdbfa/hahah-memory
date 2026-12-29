@@ -282,6 +282,9 @@ def handle(data: dict, config: dict, post=request) -> dict:
         turn = data.get("turn_id")
         routing = config.get("route_by_content") is True
         summary = summarize(data.get("last_assistant_message"), include_general=routing)
+        if not summary and turn and config.get("attachment_scopes"):
+            # 文字未通过摘要过滤时，独立处理本轮附件。
+            schedule_desktop_attachment(data, config, project)
         if not summary or not isinstance(turn, str) or not turn.strip():
             return {}
         fallback = config.get("default_private_project")
