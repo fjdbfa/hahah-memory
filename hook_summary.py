@@ -1,18 +1,67 @@
 """客户端与服务端共用的保守摘要规则。只处理完成消息，不读取用户输入或会话文件。"""
 
 import re
+import unicodedata
 
 MAX_RESULT = 640
 MAX_INPUT = 16384
 MAX_LINES = 4
 SENSITIVE = re.compile(
     r"密[钥码]|口令|令牌|凭[据证]|私钥|连接串|访问码|验证码|授权码|签名链接|身份证|手机号|"
-    r"password|passwd|secret|token|api[_ -]?key|private.key|bearer|cookie|authorization|"
-    r"access.key|BEGIN .*KEY|ssh-(rsa|ed25519)|[a-z0-9_+=/-]{28,}|"
+    r"password|passwd|secret|api[_ -]?key|private.key|bearer|cookie|authorization|"
+    r"access[_ -]?key|BEGIN .*KEY|ssh-(rsa|ed25519)|[a-z0-9_+=/-]{28,}|"
     r"\b\d{11,}\b|[\w.+-]+@[\w.-]+\.[\w-]+|(?:\d{1,3}\.){3}\d{1,3}|"
     r"[\w.-]+\s*[=:]\s*\S{5,}|[\x00-\x08\x0b-\x1f\u202a-\u202e\u2066-\u2069]",
     re.IGNORECASE,
 )
+# 先排除真实值的信号，再逐个判断 Token。不能因同一行提到费用就放行另一处赋值。
+_KEY_SHAPE = re.compile(
+    r"(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA)[a-z0-9_-]{8,}|"
+    r"eyJ[a-z0-9_-]{4,}\.[a-z0-9_-]+\.[a-z0-9_-]+",
+    re.IGNORECASE,
+)
+_TOKEN = re.compile(r"tokens?", re.IGNORECASE)
+_TOKEN_FIELD = re.compile(
+    r"(?<![a-z])(?:access|refresh|auth|session|id|api|client|csrf|x)[_ -]*tokens?(?![a-z])|"
+    r"tokens?\s*(?:的?值|内容|明文|对应的值|value|已?更新|已?设置|已?替换|已?刷新)?\s*(?:[:=]|为|是|如下|见下|->)|"
+    r"tokens?\s+(?:is|was|equals?)\b|tokens?.{0,8}(?:设定?|设置|改|更换|刷新|替换|重置)(?:成|为)",
+    re.IGNORECASE,
+)
+_USAGE = re.compile(
+    r"消耗|额外|用量|使用量|计费|费用|成本|预算|额度|配额|上限|限制|上下文|窗口|"
+    r"用掉|节省|开销|计算|统计|计数|数量|花费|价格|输入|输出|推理|模型|分词|"
+    r"速率|吞吐|缓存|单价|扣费|计量|长度|过期|有效期|续期|刷新|校验|机制|过滤|误判|提到|讨论|"
+    r"术语|概念|敏感词|鉴权|认证|验证|计价|花销|分配|节约|占用|"
+    r"\b(?:usage|budget|costs?|limits?|count|consumption|billing|input|output|context|extra)\b",
+    re.IGNORECASE,
+)
+
+
+def sensitive_line(line: str) -> bool:
+    """只允许有明确语境的术语或计量单位。疑似凭据、未知值及混合行整体跳过。"""
+    text = unicodedata.normalize("NFKC", line).replace("\x60", "")
+    if re.search(r"[\u200b-\u200f\ufeff]", text):
+        return True
+    if SENSITIVE.search(line) or _KEY_SHAPE.search(text) or _TOKEN_FIELD.search(text):
+        return True
+    for match in _TOKEN.finditer(text):
+        before = text[:match.start()]
+        after = text[match.end():]
+        if re.search(r"[a-zA-Z_-]$", before) or re.match(r"[a-zA-Z0-9_-]", after):
+            return True
+        # 分句独立判断。禁止短值、带引号或空格分隔的值借用附近的正常术语。
+        left = re.split(r"[,。;!|]", before[-24:])[-1]
+        right = re.split(r"[,。;!|]", after[:24], maxsplit=1)[0]
+        if re.match(r"""[\s"'“”‘’]*[:=|]""", after) or re.match(r"""\s*["'“‘<\[{]""", after):
+            return True
+        literal = re.match(r"\s+([a-zA-Z0-9_./+-]+)", after)
+        if literal and not _USAGE.fullmatch(literal[1].rstrip(".")):
+            return True
+        if not (_USAGE.search(left) or _USAGE.search(right) or re.search(r"\d+\s*个?\s*$", left)):
+            return True
+    return False
+
+
 RESULT = re.compile(
     r"已|完成|修复|更新|部署|上线|测试|通过|验证|新增|实现|调整|决定|采用|迁移|升级|合并|"
     r"待办|待处理|下一步|仍需|未能|阻塞|失败|待验证|"
@@ -51,7 +100,7 @@ def filtered_lines(message: str, *, for_routing: bool = False):
         if "|" in raw and not for_routing:
             continue
         line = LINK.sub(r"\1", raw).replace("**", "").strip(" \t*#-•")
-        if not line or SENSITIVE.search(line) or "?" in line or "？" in line:
+        if not line or sensitive_line(line) or "?" in line or "？" in line:
             continue
         spans = INLINE.findall(line)
         if any(not (IDENTIFIER.fullmatch(value) or API_ROUTE.fullmatch(value)) for value in spans):
@@ -80,7 +129,9 @@ def summarize(message: str, include_general: bool = False) -> str:
         technical = len(line) >= 25 and (
             TECHNICAL.search(line) or (spans and (STEPS.match(line) or re.search(r"上传|下载|前端|后端|返回", line)))
         )
-        substantive = include_general and len(line) >= 25 and re.search(r"[。！.]", line)
+        # 有实质信息的短用量结论也可保存，仍须先通过整行敏感检查。
+        usage = _TOKEN.search(line) and _USAGE.search(line)
+        substantive = include_general and (usage or (len(line) >= 25 and re.search(r"[。！.]", line)))
         if (RESULT.search(line) or technical or substantive) and line not in clean:
             clean.append(line)
         if len(clean) == MAX_LINES:

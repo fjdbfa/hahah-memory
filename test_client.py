@@ -179,6 +179,32 @@ class AdapterTest(unittest.TestCase):
         self.config["projects"][str(sub)] = "nested"
         self.assertEqual("nested", client.project_for(str(sub), self.config["projects"]))
 
+    def test_token_context_before_summary_and_clues(self):
+        """正常用量可保留，凭据行即使夹有用量说明也不参与项目判断。"""
+        for line in (
+            "本次不额外消耗 Token。", "已统计输入和输出 Tokens 的用量。",
+            "模型的 Token 预算已更新。", "已修复 Token 过期后的刷新机制。",
+            "已按 500 个 Token 计算费用。", "Updated token usage for this release.",
+            "新版只提取摘要，不会额外消耗Token。", "已修复讨论 Token 时出现的误判。",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(summarize(line, include_general=True), line)
+
+        rejected = (
+            "Token=abc", "token：示例值", "token 值为 abc", "Token 已更新为 abc",
+            "token abc123", "TOKEN is short", "access_token = abc", "refreshToken: xyz",
+            "Authorization: Bearer dummy", "密码已更新", "api_key=demo", "密钥是短值",
+            "Token 用量已调整，token=abc", "Token 费用已更新，Token abc",
+            "Token 用量正常，Ｔｏｋｅｎ＝abc", "Token 开销正常，Token 的值是 abc",
+            "Token 计费，另附 sk-" + "t" * 14, "ghp_" + "s" * 14,
+            "eyJtest.abc.xyz", "token \x60abc\x60", '"token": "abc"', "token | abc",
+        )
+        for fragment in rejected:
+            with self.subTest(fragment=fragment):
+                line = "星图平台已完成验证，" + fragment
+                self.assertEqual(summarize(line, include_general=True), "")
+                self.assertIsNone(client.turn_project(line, {"/demo": "demo"}, {"demo": ["星图平台"]}, "private"))
+
     def test_sensitive_and_code(self):
         for value in (
             "已完成 password=example",

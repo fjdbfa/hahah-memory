@@ -126,6 +126,20 @@ class RoutingReliabilityTest(unittest.TestCase):
             self.assertEqual(item["importance"], 0.7)
             self.assertIn("route-turn", item["tags"])
 
+            # 客户端即使没有剔除敏感行，服务端也须在保存重试计划和最终摘要前再次过滤。
+            usage = "本轮只复用本地模型，不额外消耗 Token。"
+            unfiltered = dict(routed, turn_id="usage-check", turn_project=project, routes=[
+                {"project": PERSONAL, "summary": usage + "\n已完成 Token 统计，token=synthetic_example。"},
+            ])
+            result = service.dispatch(desktop, "task_complete", unfiltered)
+            self.assertEqual(len(result["ids"]), 1)
+            with service.closing(service.db()) as connection:
+                saved = connection.execute("SELECT content FROM memories WHERE id=?", result["ids"]).fetchone()
+                self.assertEqual(saved["content"], usage)
+                self.assertFalse(connection.execute(
+                    "SELECT 1 FROM routed_turn_plans WHERE instr(plan, 'synthetic_example') > 0"
+                ).fetchone())
+
             service.dispatch(admin, "project_manage", {"action": "archive", "project": project})
             ignored = dict(hinted, project=PERSONAL, turn_id="archived-hint", routes=[
                 {"project": PERSONAL, "summary": "新版本上线成功，生产库已备份。"},

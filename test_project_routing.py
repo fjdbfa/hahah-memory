@@ -2,8 +2,9 @@
 
 import unittest
 from itertools import permutations
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
+from memory_server import project_routing as routing
 from memory_server.project_routing import PERSONAL, classify_lines, route_lines
 
 MEMORY = "shared-memory"
@@ -190,6 +191,7 @@ class ProjectRoutingTest(unittest.TestCase):
             ("我的相册已备份，服务恢复正常。", PERSONAL),
             ("原件已备份，请勿共享。", PERSONAL),
             ("例如，生产数据库已完成备份。", PERSONAL),
+            ("本次演示讲解如何避免将测试数据写入线上数据库。", PERSONAL),
             ("不确定归属的服务器已经重启成功。", PERSONAL),
         )
         for text, expected in cases:
@@ -247,6 +249,36 @@ class ProjectRoutingTest(unittest.TestCase):
                          [PERSONAL, MEMORY, KB])
         for hint in (MEMORY, {}, [KB], "unknown", PERSONAL, None):
             self.assertEqual(topics([detail], hint, {KB}), [PERSONAL])
+
+    def test_semantic_detail_requires_a_clear_topic_and_margin(self):
+        """同样的向量只在有主项目且明细胜过竞争类别时生效，不能把私人行变为项目行。"""
+        encoder = Mock()
+        encoder.embed.side_effect = lambda texts: [b"sample"] * len(texts)
+        primary = ("Hahah 已完成发布。", MEMORY)
+        detail = ("拿历史输入在副本上重新跑了一次。", PERSONAL)
+        unrelated = ("我重新看了昨晚的赛事回放。", PERSONAL)
+        private = ("在副本里核对的数据请勿共享。", PERSONAL)
+        profiles = {MEMORY: [(0.4,)], KB: [(0.4,)], PERSONAL: [(0.5,)]}
+        with (
+            patch.object(routing, "unit", return_value=(1.0,)),
+            patch.object(routing, "profile_vectors", return_value=profiles),
+            patch.object(routing, "detail_vectors", return_value=[(0.73,)]) as vectors,
+        ):
+            rows = [primary, detail, unrelated, private]
+            result = classify_lines(encoder, rows, ALLOWED, same_turn=True)
+            self.assertEqual(result[1:], [(MEMORY, "route-turn"), (PERSONAL, "route-personal"),
+                                          (PERSONAL, "route-personal")])
+            vectors.assert_called_once()
+            self.assertEqual(classify_lines(encoder, [detail], ALLOWED, same_turn=True)[0][0], PERSONAL)
+            profiles[PERSONAL] = [(0.69,)]
+            self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
+            profiles[PERSONAL] = [(0.5,)]
+            vectors.return_value = [(0.61,)]
+            self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
+            vectors.side_effect = ValueError("模型不可用")
+            self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], PERSONAL)
+            profiles[KB] = [(0.91,)]
+            self.assertEqual(classify_lines(encoder, rows, ALLOWED, same_turn=True)[1][0], KB)
 
     def test_no_subject_and_unavailable_subject_stay_private(self):
         lines = [

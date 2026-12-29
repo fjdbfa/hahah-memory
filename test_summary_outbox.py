@@ -23,15 +23,18 @@ class SummaryQueueTest(unittest.TestCase):
             }
             event = {
                 "session_id": "offline-fixture", "turn_id": "turn", "cwd": tmp, "hook_event_name": "Stop",
-                "last_assistant_message": "已完成线上部署。\n| 星图平台 | 内部标记 |\n密码已更新。",
+                "last_assistant_message": (
+                    "已完成线上部署。\n| 星图平台 | 内部标记 |\n密码已更新。\n"
+                    "本轮不额外消耗 Token。\n已核对 Token 费用，token=demo_value。"
+                ),
             }
             memory_client.handle(event, config, Mock(side_effect=AssertionError("禁止访问外网")))
             job, = outbox.queue_path().glob("*.job")
             packet = outbox.protect(job.read_bytes(), decrypt=True)
             payload = json.loads(packet)["payload"]
             self.assertEqual(payload["turn_project"], "demo")
-            self.assertEqual(payload["routes"][0]["summary"], "已完成线上部署。")
-            for excluded in ("星图平台", "内部标记", "密码", "last_assistant_message", tmp):
+            self.assertEqual(payload["routes"][0]["summary"], "已完成线上部署。\n本轮不额外消耗 Token。")
+            for excluded in ("星图平台", "内部标记", "密码", "demo_value", "last_assistant_message", tmp):
                 self.assertNotIn(excluded, str(payload))
 
     def test_persist_retry_acknowledge_and_deduplicate(self):

@@ -7,7 +7,7 @@ from functools import lru_cache
 from memory_semantics import unit
 
 from .assessment import PERSONAL_PREFERENCE, PRIVATE_INTENT
-from .turn_details import is_delivery_detail
+from .turn_details import DELIVERY_EXAMPLES, is_delivery_detail, semantic_candidate
 
 PERSONAL = "codex-local-personal"
 PROFILES = {
@@ -59,6 +59,8 @@ OTHER_WORK = re.compile(
     r"(?:另一个(?:独立)?|其他|其它|别的|无关的?|未命名)(?:项目|工程|系统|服务)|项目未定|项目不明|归属未定"
 )
 UNKNOWN_OWNER = re.compile(r"(?:项目|归属)(?:不明|待定|未确认|待确认|不确定)|不确定归属|未确定归属")
+# 未点名的演示和教材不是项目成果，须在逐行向量分类和明细关联之前排除。
+ILLUSTRATION = re.compile(r"演示(?:如何|讲解|说明)|(?:培训|教学|教程|讲解).{0,12}(?:示范|如何|怎么|示例)|仅作演示")
 PERSONAL_CONTEXT = re.compile(
     r"个人(?:学习|出行|阅读|消费|账单|目标|笔记|网站|网盘|文件|电脑|服务器|相册)|私人|家里|家庭|"
     r"我的(?:行程|日历|计划|预算|照片|相册|手机|网盘|网站|博客|电脑)|"
@@ -166,11 +168,36 @@ def profile_vectors(encoder):
     return profiles
 
 
-def vector_topics(encoder, lines, allowed):
-    """只为无明确项目名的摘要编码。缺模型或置信度不足时保留私有。"""
+@lru_cache(maxsize=4)
+def detail_vectors(encoder):
+    """只缓存固定示例。用户摘要继续使用逐行判断时已经算出的向量。"""
+    vectors = encoder.embed(list(DELIVERY_EXAMPLES))
+    if len(vectors) != len(DELIVERY_EXAMPLES):
+        raise ValueError("本地工程明细模型不可用")
+    return tuple(unit(vector) for vector in vectors)
+
+
+def similarity(point, refs):
+    return max(sum(x * y for x, y in zip(point, ref, strict=True)) for ref in refs)
+
+
+def follows_project(encoder, text, point, profiles, main):
+    """明细须明显强于个人或其他项目的解释。分数是余弦相似度，并非归属概率。"""
+    if not semantic_candidate(text):
+        return False
+    try:
+        score = similarity(point, detail_vectors(encoder))
+    except (ValueError, RuntimeError, OSError):
+        return False
+    competing = max(value for project, value in profiles.items() if project != main)
+    return score >= 0.65 and score - competing >= 0.08
+
+
+def vector_decisions(encoder, lines, allowed, main=None):
+    """只为无明确项目名的摘要编码，返回项目及是否依赖本轮主题。模型不可用时保留私有。"""
     if not lines:
         return []
-    fallback = [PERSONAL] * len(lines)
+    fallback = [(PERSONAL, False)] * len(lines)
     try:
         profiles = profile_vectors(encoder)
         vectors = encoder.embed([text for text, _ in lines])
@@ -179,11 +206,11 @@ def vector_topics(encoder, lines, allowed):
     if len(vectors) != len(lines):
         return fallback
     result = []
-    for (_, previous), vector in zip(lines, vectors, strict=True):
+    for (text, previous), vector in zip(lines, vectors, strict=True):
         point = unit(vector)
+        by_project = {project: similarity(point, refs) for project, refs in profiles.items()}
         scores = sorted(
-            ((max(sum(x * y for x, y in zip(point, ref, strict=True)) for ref in refs), p)
-             for p, refs in profiles.items() if p == PERSONAL or p in allowed),
+            ((value, p) for p, value in by_project.items() if p == PERSONAL or p in allowed),
             reverse=True,
         )
         score, winner = scores[0]
@@ -191,9 +218,11 @@ def vector_topics(encoder, lines, allowed):
         if winner != PERSONAL and (
             (previous == winner and score >= 0.48 and gap >= 0.035) or (score >= 0.54 and gap >= 0.075)
         ):
-            result.append(winner)
+            result.append((winner, False))
+        elif main in allowed and main != PERSONAL and follows_project(encoder, text, point, by_project, main):
+            result.append((main, True))
         else:
-            result.append(PERSONAL)
+            result.append((PERSONAL, False))
     return result
 
 
@@ -236,7 +265,7 @@ def turn_topics(encoder, lines, texts, named, allowed, hint=None):
     for i, text in enumerate(texts):
         if topics[i] is not None:
             continue
-        if OTHER_WORK.search(text):
+        if OTHER_WORK.search(text) or ILLUSTRATION.search(text):
             topics[i] = PERSONAL
             continue
         topics[i] = domain_topic(text, allowed)
@@ -261,13 +290,15 @@ def turn_topics(encoder, lines, texts, named, allowed, hint=None):
     check_turn = no_names and main is None and bool(details) and bool(pending)
     if check_turn and len(pending) > 1:
         batch.append(("\n".join(sorted(texts[i] for i in pending)), PERSONAL))
-    inferred = vector_topics(encoder, batch, allowed)
-    for i, project in zip(pending, inferred[:len(pending)], strict=True):
+    inferred = vector_decisions(encoder, batch, allowed, main)
+    for i, (project, follows_main) in zip(pending, inferred[:len(pending)], strict=True):
         topics[i] = project
+        if follows_main:
+            contextual.add(i)
     if check_turn:
         projects = set(topics) - {None, PERSONAL}
-        if len(projects) == 1 and inferred[-1] in projects:
-            main = inferred[-1]
+        if len(projects) == 1 and inferred[-1][0] in projects:
+            main = inferred[-1][0]
     for i in details:
         topics[i] = main or PERSONAL
     return topics, contextual.union(details)
@@ -291,7 +322,7 @@ def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False
         topics, contextual = turn_topics(encoder, lines, texts, named, allowed, hint)
     else:
         pending = [line for line, topic in zip(lines, named, strict=True) if topic is None]
-        inferred = iter(vector_topics(encoder, pending, allowed))
+        inferred = (project for project, _ in vector_decisions(encoder, pending, allowed))
         topics = [next(inferred) if topic is None else topic for topic in named]
         contextual = set()
 
