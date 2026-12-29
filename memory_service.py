@@ -62,7 +62,8 @@ __all__ = [
 
 LOGGER = logging.getLogger("memory.service")
 MAINTENANCE_SECONDS = 3600
-BASE = Path(__file__).resolve().parent
+# Windows 本地启动器将持久化数据和凭据放在用户目录，普通部署沿用源码目录。
+BASE = Path(os.environ.get("HAHAH_DATA_DIR") or Path(__file__).resolve().parent).resolve()
 DB = BASE / "memory.db"
 PORT = int(os.getenv("MEMORY_PORT", "8765"))
 _START_TS = int(time.time())

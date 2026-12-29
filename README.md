@@ -12,6 +12,7 @@
 <p align="center">
   <a href="#files">文件记忆</a> ·
   <a href="#deploy">部署</a> ·
+  <a href="docs/windows.md">Windows 本机部署</a> ·
   <a href="#hooks">自动记忆</a> ·
   <a href="#mcp">MCP</a> ·
   <a href="#verify">验证入库</a> ·
@@ -247,6 +248,52 @@ payload = {
 <a name="deploy"></a>
 
 ## 部署服务
+
+### Windows 本机部署
+
+**准备环境**　Windows 10/11 x64，安装 Python 3.11 x64 和 Python Launcher。下载并解压本仓库，或运行 `git clone https://github.com/fjdbfa/hahah-memory.git`。在包含 `windows.cmd` 的目录打开 PowerShell，运行 `py -3.11 --version` 确认版本。首次安装需要联网，使用普通用户权限即可。
+
+#### 1. 选择安装方式
+
+**轻量版**适合文字记忆、关键词检索、管理页和 MCP。首次运行以下两条命令。
+
+```powershell
+.\windows.cmd setup-lite
+.\windows.cmd start
+```
+
+**完整版**包含文件解析和 OCR 依赖。需要向量检索与语义归类时，第二条命令会下载并验证 BGE 模型。已启动轻量版时，请先按 Ctrl+C 停止服务。
+
+```powershell
+.\windows.cmd setup
+.\windows.cmd model
+.\windows.cmd start
+```
+
+**已有本机 BGE 钩子模型**时，两种安装方式均可跳过模型下载。每次启动改用以下命令，复用当前用户已安装的可信模型和依赖。
+
+```powershell
+.\windows.cmd start --hook-model
+```
+
+#### 2. 登录并验证
+
+1. 保持启动窗口运行，打开 [本机管理页](http://127.0.0.1:18765/memory/admin)。
+2. 在资源管理器地址栏输入 `%LOCALAPPDATA%\HahahMemory\data\keys`，用记事本打开 `admin` 文件，将内容粘贴到管理页登录框。不要将密钥提交到仓库。
+3. 在项目目录另开 PowerShell，执行 `.\windows.cmd check`。使用模型时，确认 `vector_ready` 和 `semantic_ready` 均为 `true`。轻量版未加载模型时两项为 `false` 属正常情况。
+4. 在管理页新建一条测试记忆并搜索。按 Ctrl+C 停止服务，再用原启动命令重启，确认记录仍在。日常启动无需重复安装。
+
+#### 3. 接入 Agent 和维护数据
+
+| 用途 | 使用方式 |
+|---|---|
+| MCP | 地址为 `http://127.0.0.1:18765/memory/mcp`。使用本地 `data\keys\codex` 作为 Bearer 凭据，管理员密钥仅用于管理。 |
+| 端口冲突 | 启动和检查命令都加 `--port 18766`，管理页及客户端也改为同一端口。 |
+| 数据备份 | 停止服务后，将整个 `%LOCALAPPDATA%\HahahMemory\data` 复制到安全位置，包含数据库、文件原件和密钥。 |
+
+服务只监听 `127.0.0.1`。本地与云端数据独立，安装不会切换现有钩子或迁移历史。自动入库配置、自定义目录和故障排查见 [Windows 部署指南](docs/windows.md)。
+
+### Linux 部署
 
 以下示例使用 **Linux、Python 3.12 和一个普通用户**。准备 Git、curl、venv，以及支持 FTS5、trigram 和加载扩展的 SQLite。管理页由服务端直接提供，无需构建前端。
 

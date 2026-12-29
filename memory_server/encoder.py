@@ -31,15 +31,19 @@ class LocalEncoder:
     def semantic_ready(self) -> bool:
         return self.ready.is_set() and self.matcher is not None
 
+    def open_model(self, base):
+        """默认读取 FastEmbed 离线缓存，允许本地启动器提供同规格的推理实现。"""
+        from fastembed import TextEmbedding
+
+        return TextEmbedding(
+            model_name=MODEL_NAME, cache_dir=str(base / "models"), threads=2, local_files_only=True
+        )
+
     def load(self, base) -> bool:
         """仅允许本地模型；加载失败时由维护任务重试，不向第三方发送原文。"""
         self.matcher = None
         try:
-            from fastembed import TextEmbedding
-
-            self._model = TextEmbedding(
-                model_name=MODEL_NAME, cache_dir=str(base / "models"), threads=2, local_files_only=True
-            )
+            self._model = self.open_model(base)
         except (ImportError, ValueError, RuntimeError, OSError, TypeError) as error:
             self.ready.clear()
             LOGGER.error("本地模型加载失败，使用关键词检索 error_type=%s", type(error).__name__)
