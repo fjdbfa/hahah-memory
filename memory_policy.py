@@ -36,11 +36,20 @@ MAX_EXCERPT = 160
 WINDOW_SIZE = 32
 FRESHNESS_HALF_LIFE = 60 * DAY
 PROJECT_HALF_LIFE = 45 * DAY
+GRACE = 30 * DAY
+ORDINARY_HALF_LIFE = 90 * DAY
+IMPORTANT_HALF_LIFE = 180 * DAY
+HANDOFF_HALF_LIFE = 30 * DAY
 FULL_ACCESS_COUNT = 50
 FULL_READER_COUNT = 3
 DISPUTE_WEIGHT = 0.45
 WEIGHTS = (35, 20, 15, 15, 10, 5)
 FACT = re.compile(r"^([\w.\- /]{1,48})\s*[:：=]\s*([^\r\n]{1,160})$")
+# 自然语言只识别单行、单值、明确命名的配置。保留环境前缀、路径和大小写。
+CONFIG_UPDATE = re.compile(
+    r"^([\w.\-]{0,32}(?:端口|服务地址|入口地址|默认分支|模型版本|服务版本))"
+    r"\s*(?:已改为|已更新为|已切换为|现为|当前为)\s*([a-zA-Z0-9._/-]{1,80})[。]?$"
+)
 TAG_WORDS = ("部署", "接口", "数据库", "安全", "测试", "交接", "开发规范", "偏好", "架构", "配置")
 VECTOR = struct.Struct("<512f")
 
@@ -123,12 +132,20 @@ def score(row: dict, now: int, project_time: int) -> float:
         min(1, row["readers"] / FULL_READER_COUNT),
         completeness,
     )
-    return round(math.sumprod(WEIGHTS, dimensions), 2)
+    value = math.sumprod(WEIGHTS, dimensions)
+    # 完整普通记忆的固定分已有 22.5 分。对总分施加衰减，避免活跃项目长期托高旧记录。
+    if last + GRACE < now and row["layer"] != "session" and not protected(row):
+        half_life = IMPORTANT_HALF_LIFE if row["importance"] >= 0.7 else ORDINARY_HALF_LIFE
+        if "auto-session" in tags_for(row):
+            half_life = HANDOFF_HALF_LIFE
+        value *= math.exp2(-(now - last - GRACE) / half_life)
+    return round(value, 2)
 
 
 def fact(row: dict) -> tuple[str, str] | None:
     """仅解析单行、单键的显式事实，不把自然语言中的数字变化推断为冲突。"""
-    match = FACT.fullmatch(row["content"].strip())
+    text = row["content"].strip()
+    match = FACT.fullmatch(text) or CONFIG_UPDATE.fullmatch(text)
     if not match or not match[2].strip():
         return None
     return match[1].strip(), match[2].strip()
@@ -182,14 +199,12 @@ def group_facts(group: list[dict], items: dict[int, Decision], vectors: dict, po
         if protected(row) or row["layer"] == "session" or item.state != "active":
             continue
         parsed = fact(row)
-        key = ("fact", parsed[0]) if parsed else ("literal", row["content"].strip())
+        key = (("fact", parsed[0]) if parsed else ("literal", row["content"].strip()), row["expires_at"])
         if key not in leaders:
             leaders[key] = row
             continue
         leader = leaders[key]
         ref = leader["id"]
-        if row["expires_at"] != leader["expires_at"]:
-            continue
         equal = row["content"].strip() == leader["content"].strip()
         if not equal and parsed and fact(leader) != parsed:
             # 仅显式标注为单值配置的资料允许自动取代；无充分依据时双方降权。
@@ -226,7 +241,7 @@ def analyze_vectors(rows: list[dict], items: dict[int, Decision], vectors: dict)
         mid = row["id"]
         if items[mid].state != "active" or mid not in vectors:
             continue
-        if row["layer"] == "project" and row["project"]:
+        if row["layer"] == "project" and row["project"] and "auto-session" not in tags_for(row):
             projects[row["project"]].append(row)
         scopes[(row["layer"], row["project"], row["agent"], row["session_id"])].append(mid)
     for ids in scopes.values():
@@ -275,13 +290,23 @@ def plan(
     for r in rows:
         old = previous.get((r["id"], r["generation"]), {})
         item = classify(r, old, now, latest[r["project"]], policy, suggest)
-        if not deep and item.state == "active":
+        if not deep and item.state == "active" and "auto-session" not in tags_for(r):
             item.excerpt = old.get("excerpt", "")
             item.position = old.get("position", 0)
             item.similar = old.get("similar")
         items[r["id"]] = item
     for group in groups.values():
         group_facts(group, items, vectors, policy)
+    # 小时任务继承上批摘要时，冲突和被取代条目必须立即退出，不能等到次日深度整理。
+    for item in items.values():
+        if item.state != "active":
+            item.excerpt = ""
+            item.position = 0
+            item.similar = None
+        elif item.similar is not None:
+            neighbor = items.get(item.similar)
+            if not neighbor or neighbor.state != "active":
+                item.similar = None
     if deep:
         analyze_vectors(rows, items, vectors)
     return items

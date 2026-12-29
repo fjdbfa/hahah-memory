@@ -1,4 +1,4 @@
-"""V5.1 调度和存储。原始记忆不可变，基于批次指针发布整理结果。"""
+"""自动整理的调度和存储。保留原始记忆，基于批次指针发布整理结果。"""
 
 from __future__ import annotations
 
@@ -99,7 +99,8 @@ def project_summary(c: sqlite3.Connection, project: str, allowed: str, args: lis
         for x in c.execute(
             f"""SELECT m.id,m.agent,o.excerpt FROM org_live o
         JOIN memories m ON m.id=o.mid WHERE {allowed} AND m.layer='project'
-        AND m.project=? AND o.position>0 ORDER BY o.position LIMIT 6""",
+        AND m.project=? AND o.position>0 AND o.state='active'
+        AND instr(','||lower(m.tags)||',', ',auto-session,')=0 ORDER BY o.position LIMIT 6""",
             [*args, project],
         )
     ]
@@ -202,10 +203,11 @@ def publish(
 class Organizer:
     """串行化调度、策略保存和撤回。故障只影响本轮，独立于正常的读写请求。"""
 
-    def __init__(self, connect: Callable, base: Path, suggest: Callable):
+    def __init__(self, connect: Callable, base: Path, suggest: Callable, on_publish: Callable | None = None):
         self.connect = connect
         self.folder = base / "organization-backups"
         self.suggest = suggest
+        self.on_publish = on_publish
         self.lock = threading.Lock()
         self.wake = threading.Event()
 
@@ -265,7 +267,9 @@ class Organizer:
             }
         if not cfg["batch"] and json.loads(cfg["policy"])["enabled"]:
             # 首次全量整理包含各类计算，不再回放安装前的定时任务。
-            self.execute("startup", now=now)
+            batch = self.execute("startup", now=now)
+            if batch and self.on_publish:
+                self.on_publish()
             with closing(self.connect()) as c, c:
                 c.executemany(
                     """INSERT OR IGNORE INTO org_run(started,job,status,summary,slot)
@@ -275,7 +279,9 @@ class Organizer:
             return
         for name, slot in schedule(now):
             if slot not in done:
-                self.execute(name, slot, now)
+                batch = self.execute(name, slot, now)
+                if batch and self.on_publish:
+                    self.on_publish()
 
     def serve(self) -> None:
         """每 30 秒检查一次持久化任务标识，异常退避后重试。"""
@@ -326,6 +332,9 @@ class Organizer:
         c.execute("BEGIN")
         cfg = c.execute("SELECT * FROM org_config WHERE id=1").fetchone()
         counts = dict(c.execute("SELECT state,count(*) FROM org_live GROUP BY state"))
+        watching = c.execute(
+            "SELECT count(*) FROM org_live WHERE state='active' AND low_since IS NOT NULL"
+        ).fetchone()[0]
         total = sum(counts.values())
         issues = counts.get("disputed", 0)
         events = [
@@ -336,12 +345,14 @@ class Organizer:
             dict(r)
             for r in c.execute("""SELECT o.mid,m.project,o.excerpt FROM org_live o JOIN memories m
             ON m.id=o.mid WHERE o.position>0 AND o.state='active' AND m.layer='project'
+            AND instr(','||lower(m.tags)||',', ',auto-session,')=0
             AND (m.expires_at IS NULL OR m.expires_at>unixepoch()) ORDER BY m.project,o.position LIMIT 120""")
         ]
         changes = [
             dict(r)
-            for r in c.execute("""SELECT mid,state,target,value,category,similar FROM org_live
-                   WHERE state<>'active' OR similar IS NOT NULL ORDER BY mid DESC LIMIT 150""")
+            for r in c.execute("""SELECT mid,state,target,value,category,similar,low_since FROM org_live
+                   WHERE state<>'active' OR similar IS NOT NULL OR low_since IS NOT NULL
+                   ORDER BY (low_since IS NOT NULL) DESC,mid DESC LIMIT 150""")
         ]
         return {
             "ok": True,
@@ -349,6 +360,7 @@ class Organizer:
             "batch": cfg["batch"],
             "can_undo": cfg["previous"] is not None,
             "counts": counts,
+            "watching": watching,
             "total": total,
             "health": round(100 * (total - issues) / total, 1) if total else None,
             "events": events,

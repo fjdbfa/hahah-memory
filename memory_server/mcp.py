@@ -87,7 +87,7 @@ TOOLS = {
         [*SESSION, "turn_id", "summary"],
     ),
     "session_end": (
-        "Host integration only. Summarize this session's active project results.",
+        "Host integration only. Close this session and return eligible project result IDs without copying text.",
         SESSION,
         list(SESSION),
     ),

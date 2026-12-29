@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert req("stats")["total"] == 92
     req("stats", who="invalid", status=401)
     assert b"V5" in req("admin", who="invalid")
-    assert rpc("initialize")["serverInfo"]["version"] == "5.3.1"
+    assert rpc("initialize")["serverInfo"]["version"] == "5.4.0"
     assert len(rpc("tools/list")["tools"]) == 23
     assert len(rpc("tools/list", who="legacy")["tools"]) == 10
     # 实际回环 HTTP 长轮询，仅使用此脚本临时身份和合成记录。
@@ -218,6 +218,8 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     tool("file_delete", file_id=delayed["file_id"], expected_revision=delayed["revision"])
     assert req("stats")["vectors"] == req("stats")["total"]
     req("organization", who="writer-a", status=403)
+    req("organization-cold", who="writer-a", status=403)
+    assert req("organization-cold")["memories"] == []
     req("organization-run", {}, who="writer-b", status=403)
     batch = req("organization-run", {})["batch"]
     assert req("organization")["batch"] == batch
@@ -265,13 +267,12 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert not tool("session_poll", "writer-b", **other)["refreshed"]
     assert not tool("session_end", "writer-b", **other)["saved"]
     marker = req("stats")["live"]
-    assert tool("session_end", **session)["saved"]
-    assert req("stats")["live"]["memory"] != marker["memory"]
+    closed = tool("session_end", **session)
+    assert not closed["saved"] and closed["source_ids"] == [mid]
+    assert req("stats")["live"]["memory"] == marker["memory"]
     assert not tool("session_end", **session)["saved"]
-    assert (
-        "会话交接"
-        in tool("list", "writer-b", project=project, tag="auto-session")["memories"][0]["content"]
-    )
+    assert not tool("list", "writer-b", project=project, tag="auto-session")["memories"]
+    assert sum(x["id"] == mid for x in tool("context", "writer-b", project=project)["memories"]) == 1
     print(
         "PASS scoped hooks, filtered summaries, concurrent retries, cross-agent MCP and handoff", flush=True
     )
@@ -288,7 +289,8 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
             c.execute("UPDATE hook_session SET touched=0 WHERE closed=0")
         hooks.sweep(c, m.close_idle, {})
         assert hooks.status(c, {})["open"] == 0
-    assert "空闲交接" in tool("list", project=project, tag="auto-session")["memories"][0]["content"]
+    assert any("空闲交接" in x["content"] for x in tool("context", project=project)["memories"])
+    assert not tool("list", project=project, tag="auto-session")["memories"]
     tool("session_start", **session)
     with m.closing(m.db()) as c:
         before = hooks.latest(c, project)
@@ -331,7 +333,8 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
         "Stop", turn_id="fixture-http", last_assistant_message="已完成客户端端到端验证。\n已更新密钥"
     )
     host_event("SessionEnd")
-    handover = tool("list", "writer-b", project=project, tag="auto-session")["memories"][0]["content"]
+    handover = next(x["content"] for x in tool("context", "writer-b", project=project)["memories"]
+                    if "已完成客户端端到端验证" in x["content"])
     assert "已完成客户端端到端验证" in handover and "密钥" not in handover
     print("PASS command adapter through isolated HTTP service and paged change replay", flush=True)
 
@@ -396,6 +399,26 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
         "PASS admin live: authenticated long poll, two clients, private write and search without access count",
         flush=True,
     )
+    # 用虚拟时间验证低分归档、重新置顶以及版本冲突。只在本脚本的临时数据库运行。
+    frozen = tool("write", content="演示用的旧个人资料，恢复后仍保持私有", layer="agent", importance=0.5)["memory"]
+    settings = req("organization")["policy"]
+    req("organization-config", dict(settings, enabled=True))
+    m.organizer.execute("night", now=int(time.time()) + 365 * 86400)
+    m.organizer.execute("night", now=int(time.time()) + 456 * 86400)
+    offset = 0
+    while True:
+        page = req("organization-cold?offset=" + str(offset))
+        if any(x["id"] == frozen["id"] for x in page["memories"]):
+            break
+        assert page["more"]
+        offset += 10
+    change = {"id": frozen["id"], "pinned": True, "expected_revision": frozen["revision"]}
+    req("pin", dict(change, expected_revision="invalid"), status=409)
+    restored = req("pin", change)["memory"]
+    assert restored["pinned"] and restored["agent"] == frozen["agent"] and restored["layer"] == "agent"
+    assert any(x["id"] == frozen["id"] for x in tool("list", layer="agent")["memories"])
+    assert not any(x["id"] == frozen["id"] for x in tool("list", "writer-b", layer="agent")["memories"])
+    print("PASS cold archive pagination, stale edit, recovery and private scope", flush=True)
     s.shutdown()
     s.server_close()
     print("ALL OK free bytes", shutil.disk_usage(stage.base).free, flush=True)

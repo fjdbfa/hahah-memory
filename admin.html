@@ -701,7 +701,7 @@
         max-width: 100%;
         max-height: 60vh;
         object-fit: contain;
-        border: 1px solid var(--frame);
+        border: var(--border) solid var(--frame);
         border-radius: var(--radius-sm);
       }
       .file-evidence.hit {
@@ -1890,7 +1890,7 @@
  <div class="section">分析与整理</div>${["organization", "graph", "analytics", "report"].map(navBtn).join("")}
  <div id="recentProjects">${projectLinks()}</div>
  <div class="section">管理</div>${navBtn("trash")}${navBtn("guide")}</nav>
- <div class="profile row"><span class="avatar">A</span><div class="grow"><h3>管理员</h3><small>Hahah · V5.3</small></div>${btn("logout", "断开连接", "out", "icon")}</div>`;
+ <div class="profile row"><span class="avatar">A</span><div class="grow"><h3>管理员</h3><small>Hahah · V5.4</small></div>${btn("logout", "断开连接", "out", "icon")}</div>`;
         const dark = document.documentElement.classList.contains("dark");
         $("header").innerHTML =
           `<div class="row crumb">${btn("nav", "导航菜单", "menu", "icon mobile")}<span class="muted optional row">${ico("panel", 16)} 工作台</span><span class="optional">${ico("right", 14)}</span><span class="crumb-view">${views[view][0]}</span></div><div class="row"><span class="status" role="status"><span class="beats">${ico("activity")}</span>${stats.vector_ready ? "向量就绪" : "索引加载中"} <span>${stats.vectors} / ${stats.total}</span></span><i class="split"></i>${btn("refresh", "刷新", "refresh", "icon")}${btn("theme", dark ? "浅色模式" : "深色模式", dark ? "sun" : "moon", "icon")}</div>`;
@@ -2504,7 +2504,7 @@
         };
         return `<div class="card pad" id="hookStatus">
  <div class="between wrap"><h2>自动钩子</h2><span class="tag">站内通知已开启</span></div>
- <p class="muted">已接入的客户端在会话开始时加载记忆，完成任务后保存成果。会话结束或空闲 30 分钟后自动交接。</p>
+ <p class="muted">会话结束或空闲 30 分钟后，交接直接引用有效成果。新会话优先加载核心约束、进展、待办和近况。</p>
  <div class="hook-stats"><div><small>进行中会话</small><strong>${h.open}</strong></div><div><small>保留任务</small><strong>${h.tasks}</strong></div><div><small>站内变更</small><strong>${h.events}</strong></div><div><small>Webhook</small><strong>${h.webhooks ? h.webhooks + " 个订阅 · " + h.retrying + " 个重试中" : "未配置"}</strong></div></div>
  <hr><div>${h.recent.length ? h.recent.map((e) => `<div class="between wrap change-row"><span class="row">${ico("folder", 16)}${esc(e.project)} · ${names[e.kind] || "变更"} #${e.mid}</span><small>${stamp(e.created)}</small></div>`).join("") : '<span class="muted">暂无项目变更</span>'}</div>
  </div>`;
@@ -2536,7 +2536,7 @@
  <div class="card pad">
  <div class="between wrap"><div><h2>${d.running ? "正在整理" : d.policy.enabled ? "自动整理已开启" : "自动整理已暂停"}</h2>
  <p class="muted">本地规则与向量模型 · 北京时间 · 批次 #${d.batch}</p></div>
- <div class="wrap">${d.can_undo ? btn("undoJob", "撤回最近一轮", "refresh") : ""}${btn("settings", "整理策略", "list")}</div></div>
+ <div class="wrap">${count("cold") ? btn("coldList", "低分归档 · " + count("cold"), "list") : ""}${d.can_undo ? btn("undoJob", "撤回最近一轮", "refresh") : ""}${btn("settings", "整理策略", "list")}</div></div>
  <hr><div class="wrap">${["每小时 · 整理记忆", "02:00 · 备份", "02:10 · 相似与冲突", "03:00 · 价值评分", "周日 04:00 · 项目摘要", "每月 1 日 05:00 · 全库整理"].map((x) => `<span class="tag">${x}</span>`).join("")}</div>
  </div>
  ${metrics([
@@ -2564,8 +2564,8 @@
      .join("") || "暂无项目摘录"
  }
  </div>
- <div class="card pad"><h2>整理结果</h2><p class="muted">归并率 ${pct(count("merged"))} · 争议 ${count("disputed")} 条。相似提示不等于重复，原始内容始终保留。</p><hr>
- ${d.changes.map((x) => `<div class="item between wrap"><b>#${x.mid} ${x.target ? " → #" + x.target : ""}</b><span class="tag">${x.state === "active" ? "相近 #" + x.similar : stateNames[x.state]}</span><small>价值分 ${x.value}</small></div>`).join("") || "本轮没有发现需归并或归档的记录。"}
+ <div class="card pad"><h2>整理结果</h2><p class="muted">低分观察 ${d.watching ?? 0} 条 · 争议 ${count("disputed")} 条 · 归并率 ${pct(count("merged"))}。观察期内仍可检索，原始内容始终保留。</p><hr>
+ ${d.changes.map((x) => `<div class="item between wrap"><b>#${x.mid} ${x.target ? " → #" + x.target : ""}</b><span class="tag">${x.state === "active" ? x.low_since ? "观察中 · " + stamp(x.low_since) + " 起" : "相近 #" + x.similar : stateNames[x.state]}</span><small>价值分 ${x.value}</small></div>`).join("") || "本轮没有发现需归并或归档的记录。"}
  </div>
  <div class="card pad"><h2>最近运行</h2><hr>${
    d.events
@@ -2584,6 +2584,31 @@
         );
       }
 
+      // 归档列表在管理员打开时单独加载。版本摘要随置顶请求提交，防止覆盖新编辑。
+      async function openColdRecords(offset) {
+        const page = await api("organization-cold?offset=" + offset);
+        const rows = page.memories.map((item, index) =>
+          `<div class="item">
+            <div class="between wrap"><b>#${item.id} · ${esc(item.agent)}</b>
+              <small>${esc(item.project ? projectTitle(item.project) : "个人记忆")} · ${item.layer === "agent" ? "作者私有" : "项目共享"}</small></div>
+            <p class="full">${esc(item.content)}</p>
+            <button class="btn" type="button" data-recover="${index}">恢复并置顶</button>
+          </div>`
+        ).join("");
+        popup("低分归档", `<div class="stack">${rows || blank("暂无低分归档")}
+          <div class="between wrap">
+          ${offset ? btn("coldList", "上一页", "left", "btn", offset - 10) : ""}
+          ${page.more ? btn("coldList", "下一页", "arrow", "btn", offset + 10) : ""}
+          </div></div>`);
+        modal.querySelectorAll("[data-recover]").forEach((button) => {
+          button.onclick = () => {
+            const item = page.memories[Number(button.dataset.recover)];
+            confirmAction("恢复并置顶", "记忆 #" + item.id + " 将重新参与检索，原有共享范围保持不变。取消置顶后可再次进入自动归档。",
+              () => api("pin", { id: item.id, pinned: true, expected_revision: item.revision }), "恢复并置顶");
+          };
+        });
+      }
+
       function organizationSettings(policy) {
         const toggle = (name, label) =>
           `<label class="row"><input type="checkbox" name="${name}" ${policy[name] ? "checked" : ""}>${label}</label>`;
@@ -2592,7 +2617,7 @@
           `<form class="stack" id="settingsForm">
  ${toggle("enabled", "开启自动整理")}${toggle("merge_enabled", "自动归并等价记忆与明确标注的单值配置")}${toggle("archive_enabled", "自动归档连续低分记忆")}
  <label>连续低于 20 分的观察天数<input name="archive_days" type="number" step="1" min="30" max="3650" required value="${policy.archive_days}"></label>
- <p class="muted">公共、置顶、重要度不低于 85% 或带 keep 标签的记忆不自动归档。暂停会保留现有整理结果，定期备份不受影响。</p>
+ <p class="muted">连续 30 天未更新或引用后，价值分逐渐下降。再次使用会重置低分观察期。公共、置顶、重要度不低于 85% 或带 keep 标签的记忆不自动归档。暂停不影响定期备份。</p>
  <button class="btn primary">保存策略</button></form>`,
         );
         $("#settingsForm").onsubmit = async (event) => {
@@ -3761,6 +3786,8 @@
 
           case "settings":
             return organizationSettings(current.policy);
+          case "coldList":
+            return openColdRecords(Number(v) || 0);
           case "runJob":
             await api("organization-run", {});
             notify("整理完成");

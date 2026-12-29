@@ -19,6 +19,7 @@ MEMORY_WRITES = frozenset(
         "delete",
         "restore",
         "organization-run",
+        "organization-config",
         "organization-undo",
     }
 )

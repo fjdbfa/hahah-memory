@@ -169,6 +169,43 @@ def search(c, user, d, encoder, max_distance, *, track_access=True):
     }
 
 
+TODO = re.compile(r"(?:^|[\s，。；])(?:下一步|待办|待确认|尚需|仍需|TODO\b)", re.I)
+CONTEXT_FILTER = """AND m.layer<>'public'
+    AND instr(','||lower(m.tags)||',', ',auto-session,')=0
+    AND NOT EXISTS (SELECT 1 FROM org_live o WHERE o.mid=m.id AND o.state='disputed')"""
+
+
+def select_context(rows, handoff, limit, budget=5000):
+    """优先放入两条核心、两条进展、一条待办和一条近况，空位按时间补齐。
+
+    候选已通过读取权限检查。只压缩本次上下文，不改记忆、标签或原始重要度。
+    """
+    recent = sorted(rows, key=lambda r: (r["updated_at"], r["id"]), reverse=True)
+    core = sorted(
+        (r for r in recent if r["pinned"] or r["importance"] >= policy.HIGH_IMPORTANCE),
+        key=lambda r: (r["pinned"], r["importance"]), reverse=True,
+    )
+    todos = [r for r in recent if {"todo", "待办"}.intersection(r["tags"]) or TODO.search(r["content"])]
+    todo_ids = {r["id"] for r in todos}
+    progress = [r for r in recent if r["id"] not in todo_ids and (
+        r["id"] in handoff or r["importance"] >= 0.7 or {"auto-task", "handoff"}.intersection(r["tags"])
+    )]
+    selected = []
+    seen = set()
+    for candidates, slots in ((core, 2), (progress, 2), (todos, 1), (recent, limit)):
+        for row in candidates:
+            if len(selected) >= limit or slots == 0:
+                break
+            key = row["content"].strip()
+            if key in seen or len(row["content"]) > budget:
+                continue
+            seen.add(key)
+            selected.append(row)
+            slots -= 1
+            budget -= len(row["content"])
+    return selected
+
+
 def listing(c, user, d, encoder, context=False):
     cond, args = user.scope(d)
     if d.get("project") and not context and d.get("layer") != "public":
@@ -192,20 +229,51 @@ def listing(c, user, d, encoder, context=False):
         return results
 
     if context:
+        project = user.normalize_project(d.get("project"))
+        # 核心资料单独取，避免最近 80 条聊天把长期约束挤掉。权限和用户筛选沿用同一条件。
+        recent = fetch(CONTEXT_FILTER, 80, "updated_at DESC,id DESC")
+        core = fetch(
+            CONTEXT_FILTER + " AND (m.pinned=1 OR m.importance>=0.85)",
+            12, "pinned DESC,importance DESC,updated_at DESC,id DESC",
+        )
+        candidates = {r["id"]: r for r in recent + core}
+        handoff = set()
+        if project and d.get("layer") in (None, "project"):
+            # 任务引用只在会话已结束、来源未被改写且仍对当前读者共享时有效。
+            sources = fetch(
+                CONTEXT_FILTER + """ AND m.layer='project' AND m.id IN (
+                    SELECT t.mid FROM hook_task t JOIN hook_session s ON s.sid=t.sid
+                    WHERE s.closed=1 AND s.project=m.project AND t.mid=m.id
+                    AND t.generation=m.generation AND s.actor=m.agent)""",
+                6, "updated_at DESC,id DESC",
+            )
+            for source in sources:
+                handoff.add(source["id"])
+                candidates[source["id"]] = source
         return {
-            "project_summary": jobs.project_summary(
-                c, user.normalize_project(d.get("project")), cond, args
-            ),
+            "project_summary": jobs.project_summary(c, project, cond, args),
             "ok": True,
             "rules": bounded(
                 fetch("AND layer='public'", 50, "importance DESC,updated_at DESC,id DESC"), 6, 1400
             ),
-            "memories": bounded(
-                fetch("AND layer<>'public'", 80, "pinned DESC,updated_at DESC,id DESC"), limit, 5000
-            ),
+            "memories": select_context(candidates.values(), handoff, limit),
         }
     page = fetch("", limit, "updated_at DESC,id DESC")
     return {"ok": True, "memories": encoder.admin_assessments(user, page)}
+
+
+def cold_records(c, user, data):
+    """仅管理员按需查看冷归档来源。用原记录的版本摘要恢复，避免覆盖并发修改。"""
+    require(user.admin, "需要管理员权限", 403)
+    offset = max(0, int(data.get("offset", 0)))
+    page_size = 10
+    rows = c.execute(
+        f"""SELECT m.* FROM org_live o JOIN memories m ON m.id=o.mid
+        WHERE o.state='cold' AND {ACTIVE}
+        ORDER BY o.low_since,m.id LIMIT ? OFFSET ?""",
+        (page_size + 1, offset),
+    ).fetchall()
+    return {"ok": True, "memories": [row_out(r) for r in rows[:page_size]], "more": len(rows) > page_size}
 
 
 def stats(c, user, projects, encoder, started_at):

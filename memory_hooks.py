@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS hook_task(
  id INTEGER PRIMARY KEY, sid TEXT NOT NULL REFERENCES hook_session(sid) ON DELETE CASCADE,
  turn TEXT NOT NULL, mid INTEGER NOT NULL, generation INTEGER NOT NULL, UNIQUE(sid,turn));
 CREATE INDEX IF NOT EXISTS hook_recent ON hook_task(sid,id);
+CREATE INDEX IF NOT EXISTS hook_source ON hook_task(mid,generation);
 CREATE TABLE IF NOT EXISTS hook_sink(
  target TEXT PRIMARY KEY, cursor INTEGER NOT NULL, retries INTEGER NOT NULL DEFAULT 0,
  due INTEGER NOT NULL DEFAULT 0);
@@ -177,8 +178,8 @@ def close_revoked(c, row):
         c.execute("UPDATE hook_session SET closed=1,dirty=0 WHERE sid=?", (row["sid"],))
 
 
-def finish(c, sid, user, project, write, idle=False):
-    """只汇总本会话仍可见且版本没有变化的项目成果。已撤回、过期或已转私有的内容不再复制。"""
+def finish(c, sid, user, project, idle=False):
+    """收尾只返回有效来源编号，不再复制正文。下次加载按当前权限和来源版本取交接。"""
     cond, args = user.scope({"project": project, "layer": "project"})
     with c:
         c.execute("BEGIN IMMEDIATE")
@@ -189,20 +190,12 @@ def finish(c, sid, user, project, write, idle=False):
         if not row["dirty"]:
             return {"ok": True, "saved": False}
         sources = c.execute(
-            f"""SELECT m.id,m.content FROM hook_task t
+            f"""SELECT m.id FROM hook_task t
           JOIN memories m ON m.id=t.mid AND m.generation=t.generation
-          WHERE t.sid=? AND {cond} GROUP BY m.id ORDER BY max(t.id) DESC LIMIT 6""",
-            [sid, *args],
+          WHERE t.sid=? AND {cond} AND m.project=? GROUP BY m.id ORDER BY max(t.id) DESC LIMIT 6""",
+            [sid, *args, project],
         ).fetchall()
-        parts = []
-        for r in reversed(sources):
-            summary = summarize(r["content"])
-            if summary:
-                parts.append(f"• #{r['id']} {summary[:220]}")
-        if not parts:
-            return {"ok": True, "saved": False}
-        result = write("会话交接\n" + "\n".join(parts), ["handoff", "auto-session"])
-        return {"ok": True, "saved": not result.get("duplicate", False), "id": result["memory"]["id"]}
+        return {"ok": True, "saved": False, "source_ids": [r["id"] for r in sources]}
 
 
 def status(c, sinks):

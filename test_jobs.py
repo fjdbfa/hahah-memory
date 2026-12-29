@@ -111,6 +111,73 @@ class OrganizerTest(unittest.TestCase):
         self.assertEqual(self.c.execute("SELECT project FROM memories WHERE id=1").fetchone()[0], "")
         self.assertEqual(self.c.execute("SELECT category FROM org_live WHERE mid=1").fetchone()[0], "demo")
 
+    def test_decay_protection_and_reuse(self):
+        """活跃项目中的完整旧记录也能进入观察期，引用复位，重要度和原文保持不变。"""
+        self.add("旧配置对应的业务记录保留完整的描述", tags="auto-task")
+        self.add("仍然有人使用的项目", updated_at=NOW)
+        for options in (dict(pinned=1), dict(tags="keep"), dict(importance=0.85), dict(layer="public")):
+            self.add("长期约束", **options)
+        self.jobs.execute("night", now=NOW)
+        self.assertEqual(self.jobs.status(self.c)["watching"], 1)
+        self.c.rollback()
+        self.assertEqual(self.states()[1], "active")
+        with self.c:
+            self.c.execute("UPDATE memories SET last_accessed_at=?,access_count=1 WHERE id=1", (NOW+89*DAY,))
+        self.jobs.execute("hourly", now=NOW + 90 * DAY)
+        self.assertIsNone(self.c.execute("SELECT low_since FROM org_live WHERE mid=1").fetchone()[0])
+        self.jobs.execute("night", now=NOW + 400 * DAY)
+        self.assertEqual(self.states()[1], "active")
+        self.jobs.execute("night", now=NOW + 490 * DAY)
+        self.assertEqual(self.states()[1], "cold")
+        with self.assertRaises(service.Problem):
+            service.dispatch(self.author, "organization-cold", {})
+        archived = service.dispatch(self.admin, "organization-cold", {})["memories"]
+        self.assertIn(1, [r["id"] for r in archived])
+        self.assertNotIn(1, [r["id"] for r in service.listing(self.c, self.author, {"project": "demo"})["memories"]])
+        self.assertTrue(all(self.states()[i] == "active" for i in range(3, 7)))
+        self.assertEqual(self.c.execute("SELECT importance FROM memories WHERE id=1").fetchone()[0], 0.5)
+
+    def test_changed_fact_drops_stale_excerpt(self):
+        self.add("生产端口:8000", updated_at=NOW-1)
+        self.jobs.execute("night", now=NOW)
+        self.add("生产端口已切换为9000。", updated_at=NOW)
+        self.add("测试端口现为8000", updated_at=NOW)
+        self.add("生产端口已更新为7000？", updated_at=NOW)
+        self.add("生产端口已改为1234", agent="b")
+        self.jobs.execute("hourly", now=NOW+1)
+        self.assertEqual(self.states(), {1: "disputed", 2: "disputed", 3: "active", 4: "active", 5: "active"})
+        result = service.listing(self.c, self.author, {"project": "demo"}, True)
+        self.assertEqual(result["project_summary"], [])
+        self.assertEqual({r["id"] for r in result["memories"]}, {3, 4, 5})
+        self.assertEqual(len(service.listing(self.c, self.author, {"project": "demo"})["memories"]), 5)
+
+    def test_context_balance_and_isolation(self):
+        """高频对话不挤掉长期约束。旧交接、重复、其他项目和他人私有内容不占槽位。"""
+        self.add("第一条规范", pinned=1)
+        self.add("第二条约束", importance=0.85)
+        for i in range(82):
+            self.add("近况 " + str(i), updated_at=i+10)
+        self.add("下一步完成验收", tags="auto-task", updated_at=100)
+        self.add("已完成构建", tags="auto-task", updated_at=101)
+        self.add("已完成部署", importance=0.7, updated_at=102)
+        self.add("已完成部署", agent="b", tags="auto-task", updated_at=103)
+        self.add("旧交接", tags="handoff,auto-session", updated_at=104)
+        self.add("他人私有", agent="b", layer="agent", updated_at=105)
+        self.add("项目外", project="other", updated_at=106)
+        data = {"project": "demo", "limit": 6}
+        context = service.listing(self.c, self.author, data, True)
+        self.assertEqual([r["content"] for r in context["memories"]],
+                         ["第一条规范", "第二条约束", "已完成部署", "已完成构建", "下一步完成验收", "近况 81"])
+        self.assertEqual(len(service.listing(self.c, self.author, dict(data, limit=1), True)["memories"]), 1)
+        self.assertEqual(len(service.listing(self.c, self.author, dict(data, tag="auto-session"))["memories"]), 1)
+
+    def test_scheduled_publish_notifies_once(self):
+        signals = []
+        self.jobs.on_publish = lambda: signals.append(True)
+        self.jobs.tick(NOW)
+        self.jobs.tick(NOW)
+        self.assertEqual(signals, [True])
+
     def test_failure_and_rollback(self):
         self.add("第一条")
         first = self.jobs.execute("night", now=NOW)

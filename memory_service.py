@@ -1,4 +1,4 @@
-"""Hahah Memory V5.3 启动入口。绑定运行环境、协议处理器和后台任务。"""
+"""Hahah Memory V5.4 启动入口。绑定运行环境、协议处理器和后台任务。"""
 
 import json
 import logging
@@ -131,14 +131,19 @@ def health():
     }
 
 
-organizer = jobs.Organizer(db, BASE, suggest)
+def notify_organization():
+    """定时整理提交后通知管理端，失败和纯备份不产生刷新。"""
+    live.committed("organization-run", {}, {"ok": True})
+
+
+organizer = jobs.Organizer(db, BASE, suggest, notify_organization)
 SINKS = {}
 
 
 def init():
     """先准备数据库和整理器，再尝试加载本地模型。"""
     global organizer, SINKS
-    organizer = jobs.Organizer(db, BASE, suggest)
+    organizer = jobs.Organizer(db, BASE, suggest, notify_organization)
     migrate()
     with closing(db()) as c:
         try:
@@ -253,7 +258,7 @@ def lifecycle(c, user, op, d):
         return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write,
                               include_general=d.get("include_general") is True)
     require(user.writable(project), "项目没有写权限", 403)
-    return hooks.finish(c, sid, user, project, write)
+    return hooks.finish(c, sid, user, project)
 
 
 def close_idle(c, row):
@@ -270,15 +275,7 @@ def close_idle(c, row):
         hooks.close_revoked(c, row)
         return
     try:
-        result = hooks.finish(
-            c,
-            row["sid"],
-            user,
-            project,
-            lambda content, tags: write_outcome(c, user, project, content, tags),
-            idle=True,
-        )
-        live.committed("session_end", {}, result)
+        hooks.finish(c, row["sid"], user, project, idle=True)
     except Problem as error:
         LOGGER.warning("空闲交接暂缓 status=%d", error.status)
 
@@ -364,6 +361,8 @@ def _dispatch(user, op, d):
 
 def _admin_action(c, user, op, d):
     """管理端操作只能由已校验管理员身份的分发入口调用。"""
+    if op == "organization-cold":
+        return queries.cold_records(c, user, d)
     if op == "organization":
         organization = organizer.status(c)
         organization["hooks"] = hooks.status(c, SINKS)
