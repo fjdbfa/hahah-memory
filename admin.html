@@ -2402,6 +2402,7 @@
       function routeReason(record) {
         if (record.tags?.includes("route-manual")) return "管理员已纠正归属";
         if (record.tags?.includes("route-archived")) return "目标空间已归档，保存在私有个人记忆";
+        if (record.tags?.includes("route-turn")) return "结合整轮主项目与本行技术内容归类";
         if (record.tags?.includes("route-vector")) return "按本地向量识别的项目主题归类";
         if (record.tags?.includes("route-name")) return "摘要命中项目名称或别名";
         if (record.tags?.includes("route-personal")) return "个人主题或项目归属不明确";

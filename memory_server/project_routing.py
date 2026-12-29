@@ -1,9 +1,12 @@
 """用现有离线模型复核项目主题。候选和写入权限由调用方校验。"""
 import re
 import unicodedata
+from collections import Counter
 from functools import lru_cache
 
 from memory_semantics import unit
+
+from .assessment import PERSONAL_PREFERENCE, PRIVATE_INTENT
 
 PERSONAL = "codex-local-personal"
 PROFILES = {
@@ -50,12 +53,36 @@ NUMBER_CONTEXT = re.compile(
     r"^(?:项目|知识库|小助手|服务|接口|联调|网关|后端|前端|开发|生产|测试|发布|部署|升级|"
     r"修复|已(?:完成|上线|部署|修复|更新|支持|切换)|的(?:项目|接口|测试|部署|配置|知识库))"
 )
-# 仅在单一主题的同一轮内承接明确的技术明细，不让任意邻行继承项目的共享范围。
+# 明细只描述任务结果，不单独证明项目归属。客户端会按候选空间分组，行序不能代表主次。
 DETAIL = re.compile(
-    r"^(?:使用\s*\d+\s*(?:个|条|组)?\s*(?:合成|测试|评测)样本|"
+    r"^[\W_]*(?:(?:版本\s*)?v?\d+(?:\.\d+){1,3}\s*(?:已|发布|部署|上线|升级|回归)|"
+    r"(?:本次|本轮|此版本|新版本|现已|已)?(?:完成|通过)?(?:部署|上线|发布(?:版本|成功|完成|到生产)|回归|验收|升级|同步到?\s*github)|"
+    r"(?:已(?:完成)?(?:备份|校验|恢复)|备份完成).{0,12}(?:数据库|源码|原件|配置)|"
+    r"(?:源码|数据库|原件|配置|代码变更).{0,16}(?:备份完成|已备份|已同步|已提交)|"
+    r"(?:已通过|通过|共计)?\s*\d+\s*(?:项|条|个|组).{0,8}(?:测试|回归|用例|验收|检查).{0,8}(?:通过|成功)|"
+    r"(?:使用|通过|共|本轮共)\s*\d+\s*(?:个|条|组|项)?\s*(?:合成|回归|测试|评测)(?:样本|用例|测试)?|"
+    r"(?:以上|以下|上述|这些|本轮|本次|全部|均).{0,16}(?:测试|样本|评测|回归)(?:结果|数据|通过)|"
     r"(?:最终|继续)(?:保留|采用|使用).{0,40}(?:模型|检索|索引|服务端|架构|推理)|"
-    r"(?:自动整理|向量索引|管理界面|自动入库|回归测试)(?:已|升级|优化|修复|测试|通过))", re.I
+    r"(?:自动整理|向量索引|管理界面|自动入库|功能测试|测试|验证|验收|服务重启|数据库备份)(?:已|全部|升级|优化|修复|测试|通过))",
+    re.I,
 )
+MAIN_SUBJECT = re.compile(r"(?:本轮|本次|这次)?(?:主项目|主线|主要任务|主要工作|主要(?:处理|修复|升级|更新)|重点(?:是|为))")
+OTHER_WORK = re.compile(r"另一个项目|其他项目|其它项目|项目未定|项目不明|归属未定|另一个工程")
+PERSONAL_CONTEXT = re.compile(
+    r"个人(?:学习|出行|阅读|消费|账单|目标|笔记)|私人|家里|家庭|我的(?:行程|日历|计划|预算)|"
+    r"旅行计划|旅游计划|读书清单|个人博客|个人主页|私人日记|个人生活"
+)
+# 仅使用有辨识度的组合。单独出现“接口、部署、测试”等通用词不能推翻主项目。
+DOMAIN_HINTS = {
+    "shared-memory": re.compile(
+        r"自动记忆|记忆(?:入库|归类|钩子|管理|共享)|文件记忆|(?:项目|归类|入库).{0,28}个人记忆|"
+        r"(?:记忆|摘要).{0,16}(?:自动归类|自动入库|交接|重要度)"
+    ),
+    "codex-local-kb95598": re.compile(
+        r"知识库小助手|portal-assistant-ins|(?:小助手|知识检索).{0,24}nacos|nacos.{0,24}(?:小助手|知识检索)|"
+        r"(?:fileids|fileurl|私有云附件).{0,30}adp|adp.{0,30}(?:fileids|fileurl|私有云附件)"
+    ),
+}
 
 
 def normalize_name(text):
@@ -178,32 +205,138 @@ def vector_topics(encoder, lines, allowed):
     return result
 
 
+def primary_topic(texts, topics):
+    """汇总整轮明确点名的独立陈述。主次冲突或票数不占多数时，不给通用明细猜项目。"""
+    votes = Counter()
+    focus = set()
+    for text, topic in set(zip(texts, topics, strict=True)):
+        if topic in (None, PERSONAL):
+            continue
+        votes[topic] += 1
+        if MAIN_SUBJECT.search(text):
+            focus.add(topic)
+    if focus:
+        return next(iter(focus)) if len(focus) == 1 else None
+    if votes:
+        winner, count = votes.most_common(1)[0]
+        if count * 2 > votes.total():
+            return winner
+    return None
+
+
+def domain_topic(text, allowed):
+    """判断没有直接点名、但业务术语足以区分项目的一行。不得把无权项目转给主项目。"""
+    matches = [project for project, pattern in DOMAIN_HINTS.items() if pattern.search(text)]
+    if not matches:
+        return None
+    if len(matches) != 1 or matches[0] not in allowed:
+        return PERSONAL
+    return matches[0]
+
+
+def turn_topics(encoder, lines, texts, named, allowed):
+    """在同轮内先定主题，再处理逐行例外。通用结果只跟随主项目，不参与投票或独立向量猜测。"""
+    main = primary_topic(texts, named)
+    topics = list(named)
+    details = []
+    contextual = set()
+    pending = []
+    for i, text in enumerate(texts):
+        if topics[i] is not None:
+            continue
+        if OTHER_WORK.search(text):
+            topics[i] = PERSONAL
+            continue
+        topics[i] = domain_topic(text, allowed)
+        if topics[i] is not None:
+            contextual.add(i)
+        elif DETAIL.search(text):
+            details.append(i)
+        else:
+            pending.append(i)
+
+    # 无任何项目点名时，先看业务特征。仍无依据才用整轮的有效业务内容复核逐行向量。
+    no_names = not any(topic not in (None, PERSONAL) for topic in named)
+    if no_names:
+        main = primary_topic(texts, topics)
+    batch = [lines[i] for i in pending]
+    check_turn = no_names and main is None and bool(details) and bool(pending)
+    if check_turn and len(pending) > 1:
+        batch.append(("\n".join(sorted(texts[i] for i in pending)), PERSONAL))
+    inferred = vector_topics(encoder, batch, allowed)
+    for i, project in zip(pending, inferred[:len(pending)], strict=True):
+        topics[i] = project
+    if check_turn:
+        projects = set(topics) - {None, PERSONAL}
+        if len(projects) == 1 and inferred[-1] in projects:
+            main = inferred[-1]
+    for i in details:
+        topics[i] = main or PERSONAL
+    return topics, contextual.union(details)
+
+
 def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False):
-    """返回每行的归属及判断依据。批量独立评测不可共享主题，只有同轮摘要能承接明细。"""
+    """客户端仅提交已过滤的摘要。独立样本使用逐行归类，真实同轮投递共用主项目。"""
     index = name_index(extra_names or {})
-    topics = [named_topic(normalize_name(text), previous, allowed, index) for text, previous in lines]
-    explicit = set(topics) - {PERSONAL, None}
-    if same_turn and len(explicit) == 1:
-        project = next(iter(explicit))
-        for i, (text, previous) in enumerate(lines):
-            if (
-                topics[i] is None
-                and previous == PERSONAL
-                and project in topics[:i]
-                and DETAIL.match(text)
-                and not re.search(r"个人|私人|另一个|其他项目|我的|另外", text)
-            ):
-                topics[i] = project
-    pending = [line for line, topic in zip(lines, topics, strict=True) if topic is None]
-    inferred = iter(vector_topics(encoder, pending, allowed))
+    texts = [normalize_name(text) for text, _ in lines]
+    named = []
+    for text, (_, previous) in zip(texts, lines, strict=True):
+        if same_turn and (
+            (previous != PERSONAL and previous not in allowed)
+            or PRIVATE_INTENT.search(text) or PERSONAL_PREFERENCE.search(text) or PERSONAL_CONTEXT.search(text)
+        ):
+            named.append(PERSONAL)
+        else:
+            named.append(named_topic(text, previous, allowed, index))
+
+    if same_turn:
+        topics, contextual = turn_topics(encoder, lines, texts, named, allowed)
+    else:
+        pending = [line for line, topic in zip(lines, named, strict=True) if topic is None]
+        inferred = iter(vector_topics(encoder, pending, allowed))
+        topics = [next(inferred) if topic is None else topic for topic in named]
+        contextual = set()
+
     results = []
-    for topic in topics:
-        destination = next(inferred) if topic is None else topic
-        reason = "route-name" if topic is not None else "route-vector"
-        results.append((destination, "route-personal" if destination == PERSONAL else reason))
+    for i, project in enumerate(topics):
+        if project == PERSONAL:
+            reason = "route-personal"
+        elif named[i] is not None:
+            reason = "route-name"
+        elif i in contextual:
+            reason = "route-turn"
+        else:
+            reason = "route-vector"
+        results.append((project, reason))
     return results
 
 
 def route_lines(encoder, lines, allowed):
     """供独立评测复用线上规则，不关联不同样本。"""
     return [project for project, _ in classify_lines(encoder, lines, allowed)]
+
+
+def route_turn(c, user, encoder, targets, candidates, archived):
+    """对单轮已过滤摘要生成分组计划。每个空间只保留一组，交由原有事务机制去重并写入。"""
+    allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
+    pieces = [
+        (line, project) for project, (text, _, _) in targets.items()
+        for line in text.splitlines()
+    ]
+    names = project_names(c, user.name, allowed, targets)
+    decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True)
+    groups = {}
+    reasons = {}
+    # 客户端可能打乱分组顺序。归类依据按固定优先级合并，避免同一轮出现不同标签。
+    priority = {"route-personal": 0, "route-vector": 1, "route-name": 2, "route-turn": 3, "route-archived": 4}
+    for (line, proposed), (destination, reason) in zip(pieces, decisions, strict=True):
+        if proposed in archived or destination in archived:
+            destination, reason = PERSONAL, "route-archived"
+        groups.setdefault(destination, []).append(line)
+        if destination not in reasons or priority[reason] > priority[reasons[destination]]:
+            reasons[destination] = reason
+    labels = {target: label for target, (_, label, _) in targets.items()}
+    return {
+        project: ("\n".join(lines)[:640], labels.get(project), reasons[project])
+        for project, lines in groups.items() if user.allowed(project)
+    }

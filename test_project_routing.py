@@ -1,6 +1,7 @@
 """合成项目路由样本，验证名称优先级、侧面引用、授权和多行摘要边界。"""
 
 import unittest
+from itertools import permutations
 from unittest.mock import Mock
 
 from memory_server.project_routing import PERSONAL, classify_lines, route_lines
@@ -114,3 +115,62 @@ class ProjectRoutingTest(unittest.TestCase):
         decisions = classify_lines(model, mixed, ALLOWED, same_turn=True)
         self.assertEqual([p for p, _ in decisions], [MEMORY, PERSONAL, PERSONAL, PERSONAL, PERSONAL, KB])
         self.assertEqual(route_lines(model, lines, ALLOWED), [MEMORY] + [PERSONAL] * 4)
+
+    def test_late_subject_covers_release_and_results_in_every_order(self):
+        """使用不同版本号和文案，检查名称出现在首行、末行以及客户端重组后的情形。"""
+        lines = [
+            ("✅ V6.7.2 已部署上线并同步 GitHub。", PERSONAL),
+            ("规则调整后，未确定项目的摘要写入个人记忆。", PERSONAL),
+            ("以上为合成样本测试结果。", PERSONAL),
+            ("记录已移到 Hahah 记忆管理项目，保留原权限。", MEMORY),
+        ]
+        for order in permutations(lines):
+            result = classify_lines(self.offline, order, ALLOWED, same_turn=True)
+            self.assertEqual([p for p, _ in result], [MEMORY] * 4)
+            self.assertEqual(sum(tag == "route-turn" for _, tag in result), 3)
+
+    def test_other_project_and_private_notes_override_turn(self):
+        lines = [
+            ("主项目为 Hahah Memory，已完成版本验证。", MEMORY),
+            ("已部署并同步到 GitHub。", PERSONAL),
+            ("9598 知识库已完成网关改造。", KB),
+            ("我的行程已更新，回归测试后去接家人。", PERSONAL),
+        ]
+        result = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
+        self.assertEqual([p for p, _ in result], [MEMORY, MEMORY, KB, PERSONAL])
+        lines[2] = ("小助手使用 Nacos 完成服务发现。", PERSONAL)
+        lines[3] = ("部署后更新我的账号，请勿共享。", PERSONAL)
+        result = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
+        self.assertEqual([p for p, _ in result], [MEMORY, MEMORY, KB, PERSONAL])
+
+    def test_main_project_is_not_selected_by_order_or_duplicate_votes(self):
+        lines = [
+            ("Hahah 已完成升级。", MEMORY),
+            ("Hahah 已完成升级。", MEMORY),
+            ("9598 知识库已更新接口。", KB),
+            ("已部署上线。", PERSONAL),
+        ]
+        # 两个项目并列时不猜通用进展；第二条独立成果才会使主项目明确。
+        result = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
+        self.assertEqual(result[-1][0], PERSONAL)
+        lines[1] = ("Hahah 已验证附件恢复。", MEMORY)
+        result = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
+        self.assertEqual([p for p, _ in result], [MEMORY, MEMORY, KB, MEMORY])
+
+    def test_no_subject_and_unavailable_subject_stay_private(self):
+        lines = [
+            ("V2.4 已部署上线。", PERSONAL),
+            ("博客样式参考 Hahah。", PERSONAL),
+            ("9598 知识库已测试。", KB),
+            ("另一个项目已部署。", PERSONAL),
+        ]
+        result = classify_lines(self.offline, lines, {MEMORY}, same_turn=True)
+        self.assertEqual(result, [(PERSONAL, "route-personal")] * 4)
+
+    def test_domain_as_primary_and_desktop_project_as_primary(self):
+        lines = [("回归测试已通过。", PERSONAL), ("小助手已接入 Nacos。", PERSONAL)]
+        result = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
+        self.assertEqual([p for p, _ in result], [KB, KB])
+        lines[1] = ("星河计划完成本期交付。", PERSONAL)
+        result = classify_lines(self.offline, lines, {"other"}, {"other": {"星河计划"}}, same_turn=True)
+        self.assertEqual([p for p, _ in result], ["other", "other"])

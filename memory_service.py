@@ -27,7 +27,7 @@ from memory_server import (
     transfer,
 )
 from memory_server.access import Principal
-from memory_server.project_routing import PERSONAL, classify_lines, project_names
+from memory_server.project_routing import PERSONAL, route_turn
 from memory_server import project_spaces
 from hook_summary import summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
@@ -213,27 +213,7 @@ def lifecycle(c, user, op, d):
             candidates = d.get("semantic_projects")
             archived = project_spaces.archived_projects(c)
             if plan is None and user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
-                allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
-                pieces = [
-                    (line, target) for target, (text, _, _) in targets.items()
-                    for line in text.splitlines()
-                ]
-                groups = {}
-                reasons = {}
-                names = project_names(c, user.name, allowed, targets)
-                decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True)
-                for (line, proposed), (destination, reason) in zip(pieces, decisions, strict=True):
-                    if proposed in archived or destination in archived:
-                        destination = PERSONAL
-                        reason = "route-archived"
-                    groups.setdefault(destination, []).append(line)
-                    if destination not in reasons or reason in ("route-name", "route-archived"):
-                        reasons[destination] = reason
-                labels = {target: label for target, (_, label, _) in targets.items()}
-                targets = {
-                    target: ("\n".join(lines)[:640], labels.get(target), reasons[target])
-                    for target, lines in groups.items() if user.allowed(target)
-                }
+                targets = route_turn(c, user, encoder, targets, candidates, archived)
             if plan is None:
                 plan = project_spaces.turn_plan(c, task, targets)
             results = []

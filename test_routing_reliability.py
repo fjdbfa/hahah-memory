@@ -80,6 +80,34 @@ class RoutingReliabilityTest(unittest.TestCase):
             self.assertEqual(row["layer"], "agent")
             self.assertIn("route-name", row["tags"])
 
+            # 末行点明主项目，前面的通用部署成果应合入一条。另一个项目和私事各自保存。
+            mixed = dict(routed, turn_id="turn-primary", routes=[
+                {"project": PERSONAL, "summary": "V6.7.2 已部署上线并同步 GitHub。\n周末已完成旅行计划。"},
+                {"project": kb, "summary": "9598 知识库已更新网关配置。"},
+                {"project": project, "summary": "本轮主项目为 Hahah Memory，已完成归类优化。"},
+            ])
+            result = service.dispatch(desktop, "task_complete", mixed)
+            self.assertEqual(len(result["ids"]), 3)
+            retry = service.dispatch(desktop, "task_complete", dict(mixed, routes=list(reversed(mixed["routes"]))))
+            self.assertEqual(result["ids"], retry["ids"])
+            self.assertFalse(retry["saved"])
+            scoped = {}
+            for space in (project, kb, PERSONAL):
+                rows = service.dispatch(admin, "list", {"project": space})["memories"]
+                saved_rows = [r for r in rows if r["id"] in result["ids"]]
+                self.assertEqual(len(saved_rows), 1)
+                scoped[space] = saved_rows[0]
+            main = scoped[project]
+            self.assertIn("route-turn", main["tags"])
+            self.assertEqual(main["importance"], 0.7)
+            self.assertEqual(len(main["content"].splitlines()), 2)
+            self.assertIn("V6.7.2", main["content"])
+            self.assertNotIn("旅行", main["content"])
+            self.assertNotIn("9598", main["content"])
+            self.assertEqual(scoped[kb]["layer"], "agent")
+            self.assertEqual(scoped[PERSONAL]["layer"], "agent")
+            self.assertIn("旅行", scoped[PERSONAL]["content"])
+
             service.dispatch(admin, "project_manage", {"action": "archive", "project": project})
             archived = dict(routed, project=PERSONAL, turn_id="named-archive", routes=[
                 {"project": PERSONAL, "summary": "Hahah Memory 已完成归档后的入口验证。"},
