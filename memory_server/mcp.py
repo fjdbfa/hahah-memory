@@ -52,13 +52,13 @@ TOOLS = {
         ["q"],
     ),
     "file_read": (
-        "Read untrusted text by offset. Only owner/admin may retrieve originals or older versions.",
-        dict(FILE_ID, version=INT, limit=INT, offset=INT, include_original={"type": "boolean"}),
+        "Read untrusted text by offset. Use include_preview for authorized image previews. Originals and older versions require owner/admin.",
+        dict(FILE_ID, version=INT, limit=INT, offset=INT, include_original={"type": "boolean"}, include_preview={"type": "boolean"}),
         ["file_id"],
     ),
     "file_update": (
-        "Share only the latest extracted text with an authorized project or revoke sharing.",
-        dict(FILE_CHANGE, layer=FILE_SCOPE["layer"]),
+        "Share the current file with an authorized project, optionally allow image previews, or revoke sharing.",
+        dict(FILE_CHANGE, layer=FILE_SCOPE["layer"], share_preview={"type": "boolean"}),
         ["file_id", "expected_revision", "layer"],
     ),
     "file_delete": (

@@ -5,13 +5,16 @@ import hashlib
 import json
 import time
 import uuid
+from pathlib import Path
 
 from . import file_ingest, file_store
 from .errors import Problem, require
 from .storage import insert_row
 
+IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
+
 CURRENT = """files f JOIN file_versions v ON v.file_id=f.file_id AND v.version=f.latest"""
-FIELDS = """f.owner,f.project,f.layer,f.latest,f.revision,f.updated_at,v.*,
+FIELDS = """f.owner,f.project,f.layer,f.latest,f.revision,f.updated_at,f.preview_shared,v.*,
     NOT EXISTS(SELECT 1 FROM file_chunks p WHERE p.file_id=v.file_id AND p.version=v.version
     AND p.vector IS NULL) AS indexed"""
 
@@ -52,10 +55,19 @@ def can_manage(user, row):
     return user.admin or (user.writable(row["project"]) and row["owner"] == user.name)
 
 
+def is_image(row):
+    """只允许已经通过文件上传校验的光栅图片进入预览流程。"""
+    return Path(row["filename"]).suffix.lower() in IMAGE_EXTENSIONS
+
+
 def metadata(user, row):
     result = dict(row)
     result["keywords"] = json.loads(result["keywords"])
     result["can_manage"] = can_manage(user, row)
+    result["can_preview"] = is_image(row) and (
+        result["can_manage"]
+        or (row["layer"] == "project" and bool(row["preview_shared"]) and row["version"] == row["latest"])
+    )
     result["untrusted"] = True
     if not result["can_manage"]:
         for key in ("sha256", "revision", "latest"):
@@ -129,7 +141,7 @@ def search(c, user, d, encoder, query_vectors=None):
 
 
 def read(c, user, d, base):
-    """历史内容和原件只返回作者或管理员，项目成员仅能读取当前抽取文本。"""
+    """历史版本仅作者和管理员可读，共享图片可单独开放当前版本预览。"""
     with file_store.OBJECTS_LOCK:
         current = one(c, user, d)
         manage = can_manage(user, current)
@@ -169,6 +181,9 @@ def read(c, user, d, base):
             result["file"]["layer"] = "agent"
         if d.get("include_original") in (True, "1", "true"):
             require(manage, "原件仅作者和管理员可读取", 403)
+            result["content_base64"] = base64.b64encode(file_store.original(base, row["sha256"])).decode()
+        elif d.get("include_preview") in (True, "1", "true"):
+            require(result["file"]["can_preview"], "无权预览原图", 403)
             result["content_base64"] = base64.b64encode(file_store.original(base, row["sha256"])).decode()
         return result
 
@@ -238,7 +253,7 @@ def upload(c, user, d, encoder, base):
                 current = one(c, user, d, True)
                 version = current["latest"] + 1
                 c.execute(
-                    "UPDATE files SET latest=?,revision=?,layer=?,updated_at=? WHERE file_id=?",
+                    "UPDATE files SET latest=?,revision=?,layer=?,updated_at=?,preview_shared=0 WHERE file_id=?",
                     (version, revision, layer, now, file_id),
                 )
             else:
@@ -291,9 +306,13 @@ def change(c, user, d, base, delete):
                 if layer == "project":
                     require(row["project"], "请在指定项目下上传")
                     require(not row["blocked"], "含隐私风险或不支持共享，请先上传脱敏新版", 403)
+                preview_shared = d.get("share_preview", False)
+                require(isinstance(preview_shared, bool), "原图预览权限必须为布尔值")
+                require(not preview_shared or (layer == "project" and is_image(row)),
+                        "仅项目共享图片可开放原图预览")
                 c.execute(
-                    "UPDATE files SET layer=?,revision=?,updated_at=unixepoch() WHERE file_id=?",
-                    (layer, uuid.uuid4().hex, file_id),
+                    "UPDATE files SET layer=?,preview_shared=?,revision=?,updated_at=unixepoch() WHERE file_id=?",
+                    (layer, preview_shared, uuid.uuid4().hex, file_id),
                 )
                 return {"ok": True, "file": metadata(user, one(c, user, d))}
         file_store.collect(c, base, set(hashes))

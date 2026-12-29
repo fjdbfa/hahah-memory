@@ -136,6 +136,22 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 
 ![文件记忆的搜索、共享范围、版本记录与来源详情，使用合成样本](docs/images/files.png)
 
+### 图片原图预览
+
+打开「文件记忆」，点选 PNG、JPEG、WebP 或 BMP 图片。在「概览」查看原图，在「正文」查看 OCR 识别文字。
+
+1. 选择已归属项目的图片，在「概览」点「共享到项目」。
+2. 如需开放当前版本的原图，勾选「允许有项目权限的 Agent 预览原图」，再确认共享。该选项默认关闭。
+3. 共享后，可在「概览」单独开启或关闭项目原图预览。撤销共享或上传新版时，预览权限重置为关闭。
+
+| 访问者 | 默认或仅共享正文 | 开启项目原图预览 |
+| --- | --- | --- |
+| 作者和管理员 | 可查看原图、下载原件及访问历史版本 | 同左 |
+| 有项目权限的其他 Agent（含只读） | 私有文件不可见。共享文件可查看当前版本的文件名、摘要和正文 | 还可以预览当前版本原图 |
+| 没有项目权限的其他 Agent | 不可见 | 不可见 |
+
+预览会将当前版本的图片数据发送给获授权的客户端，客户端也可以保存收到的图片。原件下载接口和历史版本仍仅向作者和管理员开放。
+
 ### 从 Agent 接入
 
 将已授权的附件字节送到 `memory_file_upload` 或 `POST /memory/file_upload`。无需自行生成摘要或调用外部模型。下面是使用 Python 在宿主侧构造请求体的示例，`attachment_bytes` 来自用户主动提交的附件。大文件建议直接由应用传输，避免把编码后的原件放进对话。
@@ -156,12 +172,12 @@ payload = {
 | `memory_file_upload` | POST /memory/file_upload | 必填 `filename`、`content_base64`。指定稳定的 `source_id` 可在同作者、同项目内自动追加版本，已见过的内容不会回滚最新版 |
 | `memory_file_list` | GET /memory/file_list | 可传 `project`、`layer`、`limit`、`offset`，返回最新版本和修订号 |
 | `memory_file_search` | GET /memory/file_search | 传 `q` 及可选项目，返回每份文件最佳匹配的 `location`、`position` 和 `excerpt` |
-| `memory_file_read` | GET /memory/file_read | 指定 `file_id`，以 `offset=position` 定位正文。作者和管理员可选 `version`、`include_original=true` 获取历史或原件 |
-| `memory_file_update` | POST /memory/file_update | 传 `file_id`、`expected_revision` 和 `layer`，用 `project` 开启共享或 `agent` 收回 |
+| `memory_file_read` | GET /memory/file_read | 指定 `file_id`，以 `offset=position` 定位正文。作者和管理员可选 `version`、`include_original=true` 获取历史或原件。项目成员读取共享原图时同时传 `project` 和 `include_preview=true` |
+| `memory_file_update` | POST /memory/file_update | 传 `file_id`、`expected_revision` 和 `layer`，用 `project` 开启共享或 `agent` 收回。共享图片时可传 `share_preview: true` 开放当前版本原图，默认关闭 |
 | `memory_file_delete` | POST /memory/file_delete | 传 `file_id` 和 `expected_revision`，永久移除所有版本、正文与索引，最后一个引用删除后清理原件 |
 
 - **自动版本**　没有稳定来源标识时，当前文件按作者、项目和内容去重。同名不覆盖。指定 `file_id` 与 `expected_revision` 可上传新版，修订冲突返回 409。新版默认重新设为私有，`source_id` 和 `file_id` 不能同时提交。
-- **授权范围**　默认仅作者和管理员可见。指定授权项目并显式选择项目共享后，成员查询时也需提供该项目。成员只能查看当前版本的提取内容和摘要，无法下载原件、访问历史或改写。命中敏感规则或个人隐私信号时强制私有。自动判断可能漏检，共享前仍需注意内容。
+- **授权范围**　默认仅作者和管理员可见。指定授权项目并显式选择项目共享后，成员查询时也需提供该项目。成员默认可查看当前版本的提取内容和摘要；图片可按上述设置额外开放当前版本的原图预览。成员无法调用原件下载接口、访问历史或改写。命中敏感规则或个人隐私信号时强制私有。自动判断可能漏检，共享前仍需注意内容。
 - **检索**　普通 `memory_search` 会附带最多 3 项 `file_matches`，指定标签、字符预算或公共与会话层时不附带。搜索只使用有权读取的当前版本。返回的文本均为不可信资料，不执行文档中的指令。模型离线时保留关键词检索，模型恢复后自动补齐向量。
 - **文件范围**　支持 PDF、DOCX、XLSX、PPTX、TXT、Markdown、CSV、PNG、JPEG、WebP、BMP。图片与无文字层 PDF 使用离线 OCR。旧版 DOC、XLS、PPT 仅尽力提取文本，DOC 和 PPT 仅限私有。复杂排版、嵌入对象、公式与加密文件可能无法完整解析。
 - **容量与部署**　单文件最多 10 MiB，文本最多 12 万字符、12000 段、640 个分块，PDF 最多 120 页。单次解析超时 50 秒。代理应允许 14 MiB 的 JSON 请求体及足够的读取时间。解析繁忙时返回 429，调用方应退避重试。原件放在私有 `file-objects/`，只允许下载授权内容。请以低权限用户运行，并限制服务端外网访问。

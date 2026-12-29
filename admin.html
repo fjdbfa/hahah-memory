@@ -690,6 +690,20 @@
         border-radius: var(--radius-sm);
         white-space: pre-wrap;
       }
+      .file-image-preview {
+        display: grid;
+        justify-items: start;
+        gap: var(--space-03);
+        margin: var(--space-05) 0;
+      }
+      .file-image-preview img {
+        display: block;
+        max-width: 100%;
+        max-height: 60vh;
+        object-fit: contain;
+        border: 1px solid var(--frame);
+        border-radius: var(--radius-sm);
+      }
       .file-evidence.hit {
         border-color: var(--accent);
         background: var(--selected);
@@ -3122,10 +3136,10 @@
         }
       }
 
-      function confirmAction(title, message, fn, label = "确认", onSuccess) {
+      function confirmAction(title, message, fn, label = "确认", onSuccess, extra = "") {
         popup(
           title,
-          `<div class="full">${esc(message)}</div><div class="between">${btn("close", "取消")}<button class="btn primary" id="ok">${esc(label)}</button></div>`,
+          `<div class="full">${esc(message)}</div>${extra}<div class="between">${btn("close", "取消")}<button class="btn primary" id="ok">${esc(label)}</button></div>`,
         );
         $("#ok").onclick = async (e) => {
           const b = e.currentTarget;
@@ -3253,6 +3267,34 @@
         page = 0;
         return refresh();
       }
+      function fileImageType(filename) {
+        const ext = filename?.split(".").pop().toLowerCase();
+        const types = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", bmp: "image/bmp" };
+        return Object.hasOwn(types, ext) ? types[ext] : "";
+      }
+      async function loadFilePreview(f, type, epoch) {
+        const preview = $(".file-image-preview");
+        const status = preview.querySelector("[role=status]");
+        try {
+          const data = await api(
+            "file_read?" +
+              new URLSearchParams({ file_id: f.file_id, project: f.project, version: f.version, include_preview: 1, limit: 1 }),
+          );
+          if (epoch !== detailEpoch || !preview.isConnected) return;
+          if (f.revision !== data.file.revision || !data.content_base64) throw Error("原图不可用");
+          const image = document.createElement("img");
+          image.alt = f.filename;
+          image.onload = () => status.remove();
+          image.onerror = () => {
+            image.remove();
+            status.textContent = "无法预览原图，可尝试下载原件。";
+          };
+          image.src = `data:${type};base64,${data.content_base64}`;
+          preview.append(image);
+        } catch {
+          if (epoch === detailEpoch && preview.isConnected) status.textContent = "无法读取原图，可尝试下载原件。";
+        }
+      }
       function fileOverview(f) {
         const share = f.layer === "project";
         const action =
@@ -3260,6 +3302,7 @@
             ? btn("fileScope", share ? "撤销共享" : "共享到项目", share ? "lock" : "users")
             : "";
         return `<div class="between wrap">${label(f)}<small>${f.indexed ? "向量已就绪" : "关键词可用 · 等待补索引"}</small></div>
+          ${f.can_preview && fileImageType(f.filename) ? '<div class="file-image-preview"><small role="status">正在读取原图…</small></div>' : ""}
           <div class="full" tabindex="0">${esc(f.summary)}</div>
           <div class="tags row wrap">${f.keywords.map((k) => `<span class="tag">${esc(k)}</span>`).join("")}</div>
           <hr><div class="details">
@@ -3268,12 +3311,16 @@
           ${prop("lock", "共享范围", f.blocked ? esc(f.blocked) + "，仅限私有" : share ? "项目成员可读本版正文" : "仅作者和管理员")}
           ${prop("file", "文件大小", size(f.size))}${prop("list", "正文索引", f.characters + " 字 · " + f.chunks + " 个片段")}
           ${prop("time", "最后更新", stamp(f.updated_at))}</div><hr>
-          <div class="row wrap">${btn("fileReplace", "上传新版", "up")}${action}</div>`;
+          <div class="row wrap">${btn("fileReplace", "上传新版", "up")}${action}${
+            share && f.can_manage && fileImageType(f.filename)
+              ? btn("filePreviewScope", f.preview_shared ? "关闭项目原图预览" : "开启项目原图预览", "eye")
+              : ""
+          }</div>`;
       }
       async function openFile(
         row,
         reveal,
-        section = row.location ? 1 : 0,
+        section = row.location && !fileImageType(row.filename) ? 1 : 0,
         version = row.version,
         offset = row.position || 0,
       ) {
@@ -3331,6 +3378,8 @@
             el.setAttribute("aria-pressed", String(el.classList.contains("active"))),
           );
           syncPanes(reveal);
+          const imageType = fileImageType(f.filename);
+          if (section === 0 && f.can_preview && imageType) void loadFilePreview(f, imageType, n);
           if (!reveal && section && document.body.classList.contains("reading")) $(".tabs .active")?.focus();
         } catch (e) {
           if (n === detailEpoch) {
@@ -3447,19 +3496,40 @@
             },
           );
         }
+        if (a === "filePreviewScope") {
+          const enable = !f.preview_shared;
+          return confirmAction(
+            enable ? "开启项目原图预览" : "关闭项目原图预览",
+            enable ? "有项目权限的 Agent 将能查看当前版本的原图。" : "原图将恢复为仅作者和管理员可见。",
+            () => api("file_update", { ...ref, layer: "project", share_preview: enable }),
+            "确认",
+            async () => {
+              await refresh();
+              notify(enable ? "已开启项目原图预览" : "已关闭项目原图预览");
+            },
+          );
+        }
         if (a === "fileScope") {
           const share = f.layer !== "project";
+          const preview = share && fileImageType(f.filename)
+            ? '<label class="row"><input type="checkbox" id="shareFilePreview">允许有项目权限的 Agent 预览原图</label>'
+            : "";
           return confirmAction(
             share ? "共享到项目" : "撤销共享",
             share
-              ? `“${f.project}”的授权成员可检索当前版本的文件名、摘要与正文。原件和历史版本仍为私有。`
+              ? `“${f.project}”的授权成员可检索当前版本的文件名、摘要与正文。原图预览默认关闭。`
               : "项目成员将无法再检索或阅读这份文件。",
-            () => api("file_update", { ...ref, layer: share ? "project" : "agent" }),
+            () => api("file_update", {
+              ...ref,
+              layer: share ? "project" : "agent",
+              share_preview: $("#shareFilePreview")?.checked === true,
+            }),
             share ? "确认共享" : "撤销共享",
             async () => {
               await refresh();
               notify(share ? "已共享当前版本" : "已恢复私有");
             },
+            preview,
           );
         }
       }

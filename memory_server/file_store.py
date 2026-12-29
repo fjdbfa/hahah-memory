@@ -41,6 +41,10 @@ def initialize(c):
         CREATE INDEX IF NOT EXISTS file_pending ON file_chunks(file_id,version) WHERE vector IS NULL;
         COMMIT;
         """)
+        c.execute("BEGIN IMMEDIATE")
+        columns = {row[1] for row in c.execute("PRAGMA table_info(files)")}
+        if "preview_shared" not in columns:
+            c.execute("ALTER TABLE files ADD COLUMN preview_shared INTEGER NOT NULL DEFAULT 0")
 
 
 def folder(base):
