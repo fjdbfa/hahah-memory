@@ -4,7 +4,7 @@ import unicodedata
 from collections import Counter
 from functools import lru_cache
 
-from hook_summary import RESULT, semantic_candidate_line, short_outcome
+from hook_summary import RESULT, fit_summary, semantic_candidate_line, short_outcome
 from memory_semantics import unit
 
 from .assessment import PERSONAL_PREFERENCE, SENSITIVE_VALUE, private_intent
@@ -50,6 +50,9 @@ REFERENCE_TAIL = re.compile(
     r"(?:(?:只是|仅是|仅供|仅作为?|只作为?|作为|用作|仅为|是个|是)\s*(?:用来)?(?:参考|例子|示例|对照|举例|参照)|"
     r"(?:仅|只是|只|是)?被?(?:顺便|顺带|提到|提及)|为例|作参考|无关|不相关|不涉及|没有改动|未改动)"
 )
+# “没有提及项目名称”描述输入缺少线索，不等于把一个真实项目当作旁述。
+# 先处理真实名称及权限，只有完全未点名的行才排除这类否定表达。
+_MISSING_NAME = re.compile(r"(?:未|没有|不)(?:明确|直接|显式)?提(?:到|及)项目名(?:称)?")
 # 纯数字也可能是数量、订单号或电话，只有紧邻工程语境才能当作项目简称。
 NUMBER_CONTEXT = re.compile(
     r"^(?:项目|知识库|小助手|服务|接口|联调|网关|后端|前端|开发|生产|测试|发布|部署|升级|"
@@ -143,7 +146,7 @@ def named_topic(text, previous, allowed, index):
             return PERSONAL
         target = next(iter(topics))
         return target if target in allowed else PERSONAL
-    if INCIDENTAL.search(text):
+    if INCIDENTAL.search(_MISSING_NAME.sub("", text)):
         return PERSONAL
     # 首次登记或客户端自定义简称可能只有客户端能识别。仍需检查本轮候选和侧面引用。
     if previous != PERSONAL and previous not in ALIASES:
@@ -494,6 +497,6 @@ def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, pr
             reasons[destination] = reason
     labels = {target: label for target, (_, label, _) in targets.items()}
     return {
-        project: ("\n".join(lines)[:640], labels.get(project), reasons[project])
+        project: (fit_summary(lines), labels.get(project), reasons[project])
         for project, lines in groups.items() if user.allowed(project)
     }

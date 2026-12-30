@@ -4,9 +4,9 @@ from pathlib import Path
 import re
 import unicodedata
 
-MAX_RESULT = 640
+MAX_RESULT = 1200
 MAX_INPUT = 16384
-MAX_LINES = 8
+MAX_LINES = 16
 SENSITIVE = re.compile(
     r"密[钥码]|口令|令牌|凭[据证]|私钥|连接串|访问码|验证码|授权码|签名链接|身份证|手机号|"
     r"password|passwd|secret|api[_ -]?key|private.key|bearer|cookie|authorization|"
@@ -26,7 +26,8 @@ _TOKEN = re.compile(r"tokens?", re.IGNORECASE)
 _CREDENTIAL_TERM = re.compile(r"凭据|密钥|密码|口令|令牌|私钥|api[ _-]?key|credentials?|password", re.I)
 _POLICY = re.compile(
     r"过滤|脱敏|屏蔽|误判|误拦|敏感词|提到|提及|讨论|术语|概念|字样|轮换|管理|审计|"
-    r"保护|泄露|明文保存|加密存储|保密|权限|校验规则|安全策略|有效期|过期机制"
+    r"保护|泄露|明文保存|加密存储|保密|权限|校验规则|安全策略|有效期|过期机制|"
+    r"冒号被(?:误)?识别为(?:可能的)?赋值$"
 )
 _VALUE = re.compile(
     r"""^[\s"'“”‘’]*[:=|→<>【\[{]|^\s*(?:的?值|内容|明文|示例|已?更新|已?设置|已?设|已?更换|已?改)?"""
@@ -63,6 +64,18 @@ _USAGE = re.compile(
     r"\b(?:usage|budget|costs?|limits?|count|consumption|billing|input|output|context|extra)\b",
     re.IGNORECASE,
 )
+# 用量小标题与真实字段都可能以 Token 加冒号结尾。仅当整句是明确的用量声明和
+# 本地推理说明时才将冒号视为标点。两侧都不接受任意字面量，避免短值夹在说明里。
+_LOCAL_MODEL = r"(?:现有的?|已有的?|原有的?)?(?:本地|本机|离线)(?:的)?\s*(?:BGE\s*)?(?:向量|语义|嵌入)?模型"
+_USAGE_EXPLANATION = re.compile(
+    r"(?:✅\s*|【已完成】\s*)?(?:本次|本轮|当前|此次|现在)?(?:无需|不会|不再|不|未)"
+    r"(?:额外(?:使用|消耗|占用|花费)?|(?:消耗|使用|占用|花费)(?:额外)?)\s*tokens?\s*:\s*"
+    rf"(?:(?:仍然?|继续|直接|仅|只|优先)?(?:使用|采用|沿用|复用|调用|依靠|改用){_LOCAL_MODEL}"
+    rf"|(?:推理|计算|语义分析|向量计算|语义判断|项目归类)(?:均|全部|都)?由{_LOCAL_MODEL}(?:完成|处理)"
+    r"|(?:推理|计算|数据|语义分析)?(?:均|全部|都|完全)?在(?:本地|本机|离线)(?:完成|处理|运行|执行))"
+    r"(?:,\s*(?:不|无需|不会)(?:再|额外)?调用(?:外部|远程|在线|第三方)(?:接口|模型|API))?\s*[。.!]?",
+    re.IGNORECASE,
+)
 
 
 def sensitive_line(line: str) -> bool:
@@ -70,6 +83,9 @@ def sensitive_line(line: str) -> bool:
     text = unicodedata.normalize("NFKC", line).replace("\x60", "")
     if re.search(r"[\u200b-\u200f\ufeff]", text):
         return True
+    if ":" in text and "\x60" not in line and _USAGE_EXPLANATION.fullmatch(text):
+        # 仅在检查副本中替换冒号，原摘要和下游敏感信息检查保持不变。
+        line = text = text.replace(":", "，", 1)
     inspection = _inspection_text(text) if _CREDENTIAL_TERM.search(text) else line
     if SENSITIVE.search(inspection) or _KEY_SHAPE.search(text) or _TOKEN_FIELD.search(text):
         return True
@@ -99,6 +115,10 @@ RESULT = re.compile(
 )
 LINK = re.compile(r"!?\[([^\]\n]{0,120})\]\([^)]+\)|(?:https?|file|ssh)://\S+", re.IGNORECASE)
 LOCAL_PATH = re.compile(r"[a-z]:[\\/]|\\\\|(?:^|\s)/(?:[^/\s]+/)+", re.IGNORECASE)
+# 只替换反引号内无值的用量标题，保留整行其他内容做安全检查；带实际值的行不能命中。
+_EMPTY_USAGE_LABEL = re.compile(
+    r"\x60(?:无需额外|不额外消耗|额外消耗|输入|输出)\s*tokens?\s*[:：]\x60(?=\s*(?:后面|中)?的?冒号)", re.I
+)
 
 
 TECHNICAL = re.compile(r"启动|配置|原理|流程|机制|事务|索引|调用|参数|依赖|路由|架构|测试环境|接口|字段|校验|请求")
@@ -108,12 +128,122 @@ API_ROUTE = re.compile(r"/(?:api|chat|rest|rpc|v[0-9]+)(?:/[a-z][a-z0-9_-]{0,29}
 STEPS = re.compile(r"^\d{1,2}[.)、]\s*")
 
 
-def filtered_lines(message: str, *, for_routing: bool = False):
-    """只在本机判断项目时允许表格和短标题参与。两条路径共用敏感信息、链接和代码过滤。"""
-    if not isinstance(message, str) or len(message) > MAX_INPUT:
-        return
+# 只提取带表头和分隔行的结果表。字段表、通讯录和任意键值对不能靠拆列绕开凭据检查。
+_TABLE_SUBJECT = re.compile(
+    r"(?:测试|回放|验收|性能|技术|优化|检查|评估|功能|验证|统计|对比|核心|服务|回归|变更|修正|历史)?"
+    r"(?:指标|项目|检查项|项|记忆|内容|明细|功能|模块|场景|维度|用例|任务|操作|类别|阶段|模型|结果|服务|版本)"
+    r"|metric|test|item|feature|model", re.I
+)
+_TABLE_FIELD = re.compile(
+    r"(?:优化|修正|修改|升级|部署|更新|调整|改动|改进|变更|迁移)?[前后]|原版|新版|旧版|基线|当前|"
+    r"(?:实际|测试|验证|检查|执行|回放|预期|验收|最新)?(?:结果|状态|数值|数据|耗时|延迟|数量|值|结论)|"
+    r"是否(?:保存|通过|完成|入库)|变化|提升|差异|通过率|准确率|正确率|召回率|重要度|归属|"
+    r"p(?:50|90|95|99)|qps|before|after|result|status|value|v\d+(?:\.\d+){1,3}", re.I
+)
+_TABLE_PRIVATE = re.compile(
+    r"密码|密钥|口令|凭据|令牌|私钥|授权码|验证码|访问码|签名链接|连接串|身份证|电话|手机|邮箱|"
+    r"个人信息|姓名|联系人|地址|账号|账户|银行卡|用户\s*(?:名|ID|标识)|证件|"
+    r"user[_ -]?(?:id|name)|password|passwd|secret|credential|cookie|"
+    r"authorization|bearer|api[ _-]*key|access[ _-]*key|private[ _-]*key|e-?mail|phone|"
+    r"[/\\][\w.-]+[/\\]|://|[<>\x60@＝=「」?？]|\b[a-f0-9]{20,}\b|"
+    r"(?<!\d)\d{3}[- ]?\d{4}[- ]?\d{4}(?!\d)|(?<!\w)(?:key|auth|pin|jwt|pwd)(?!\w)", re.I
+)
+_TABLE_VALUE = re.compile(
+    r"\d|✅|❌|⚠|通过|失败|成功|完成|异常|正常|生效|就绪|保留|遗漏|上线|部署|已启用|已修复|"
+    r"拒绝|共享|私有|回滚|未通过|已保存|未保存|未入库|无重复|\b(?:pass|fail|ok)\b", re.I
+)
+
+
+_MEASUREMENT = re.compile(
+    r"[+-]?\d+(?:[.,/]\d+)*(?:\s*(?:%|个|枚|条|次|万|千|元|ms|s|秒|毫秒|[kmg]i?b))?", re.I
+)
+
+
+def _cells(raw):
+    """不尝试还原转义竖线或嵌套代码，遇到歧义时跳过。"""
+    return [cell.strip().replace("**", "") for cell in raw.strip().removeprefix("|").removesuffix("|").split("|")]
+
+
+def _table_fact(headers, values):
+    """输出完整的、含列含义的事实句。危险行整行跳过，不能删除敏感列后拼接其余单元格。"""
+    if len(values) != len(headers):
+        return None
+    # 数字时间戳中的冒号不是键值分隔符。仅限明确时间栏和完整时间格式。
+    if len(values) == 2 and values[0] in ("入库时间", "创建时间", "更新时间", "发布时间"):
+        timestamp = re.fullmatch(r"(\d{4}-\d\d-\d\d) (\d\d):(\d\d):(\d\d)", values[1])
+        if timestamp:
+            values[1] = timestamp.expand(r"\1 \2时\3分\4秒")
+    for cell in values:
+        normalized = unicodedata.normalize("NFKC", cell)
+        if (not cell or len(cell) > 96 or _TABLE_PRIVATE.search(normalized) or sensitive_line(normalized)
+                or LINK.search(cell) or LOCAL_PATH.search(cell) or re.search(r"[\x00-\x1f|\\]", normalized)):
+            return None
+    label, *results = values
+    # 用量行只允许计量数据和检查状态，防止相邻列混入不明短值。
+    for result in results:
+        value = unicodedata.normalize("NFKC", result).strip()
+        measured = _MEASUREMENT.fullmatch(value)
+        if _TOKEN.search(label) and not measured and value not in ("✅", "❌", "是", "否", "通过", "无"):
+            return None
+        if not measured and re.fullmatch(r"[a-z0-9_-]+", value, re.I) and re.search(r"\d", value):
+            return None
+    if not (any(_TABLE_VALUE.search(v) for v in results)
+            or re.fullmatch(r"(?:所属)?项目|项目归属|判断依据", label)
+            or all(v in ("是", "否") for v in results)):
+        return None
+    # 布尔结果显式保留否定，避免把“未保存的上线说明”写成已交付事实。
+    if headers[1:] == ["是否保存"] and results[0] in ("✅", "❌", "是", "否"):
+        state = "已保存" if results[0] in ("✅", "是") else "未保存"
+        return f"保存检查，{state}「{label}」。"
+    if headers[0] == "检查项" and headers[1:] == ["实际结果"]:
+        return f"检查结果，{label}「{results[0]}」。"
+    parts = [f"{key} {value}" for key, value in zip(headers, values, strict=True)]
+    return "，".join(parts).rstrip("。") + "。"
+
+
+def _table_facts(headers, rows):
+    """相邻同状态清单合并，数值对比和有独立项目归属的行仍逐行保留。"""
+    pending = ""
+    for row in rows:
+        if row.startswith(("    ", "\t")) or row.lstrip().startswith(">"):
+            continue
+        cells = _cells(row)
+        fact = _table_fact(headers, cells)
+        if not fact or sensitive_line(fact):
+            continue
+        prefix = ""
+        if fact.startswith("保存检查，"):
+            prefix = fact.split("「", 1)[0]
+        elif fact.startswith("检查结果，") and cells[0] in (
+                "记忆编号", "入库时间", "自动重要度", "判断依据", "整轮统一归属",
+                "可见权限", "重复交接记忆", "技术明细完整性"):
+            prefix = "检查结果，"
+        if prefix and pending.startswith(prefix) and len(pending) + len(fact) <= 110:
+            combined = pending[:-1] + "、" + fact[len(prefix):]
+            if not sensitive_line(combined):
+                pending = combined
+                continue
+        if pending:
+            yield pending
+        pending = fact if prefix else ""
+        if not prefix:
+            yield fact
+    if pending:
+        yield pending
+
+
+def _separator(line):
+    return "|" in line and all(re.fullmatch(r":?-{3,}:?", cell) for cell in _cells(line))
+
+
+def _source_lines(message, for_routing):
+    """先确定代码块和表格边界。缺失表头的竖线行只可提供本机项目线索。"""
+    lines = message.splitlines()
     fence = ""
-    for raw in message.splitlines():
+    table_end = 0
+    for i, raw in enumerate(lines):
+        if i < table_end:
+            continue
         stripped = raw.strip()
         if fence:
             if stripped.startswith(fence) and not stripped.strip(fence[0]):
@@ -123,12 +253,37 @@ def filtered_lines(message: str, *, for_routing: bool = False):
         if opening:
             fence = opening[0]
             continue
-        if not stripped or stripped.startswith(">") or len(raw) > MAX_RESULT * 3:
+        if not stripped or stripped.startswith(">") or raw.startswith(("    ", "\t")):
             continue
-        # Markdown 表格可省略首尾竖线，含分隔符的行一律不写入摘要。
-        if "|" in raw and not for_routing:
+        if "|" not in raw:
+            yield raw
+            continue
+        if i + 1 < len(lines) and _separator(lines[i + 1]):
+            headers = _cells(raw)
+            table_end = i + 2
+            while table_end < len(lines) and "|" in lines[table_end]:
+                # 紧邻的下一张表有自己的列约束，不能将其数据解释为当前表的后续行。
+                if table_end + 1 < len(lines) and _separator(lines[table_end + 1]):
+                    break
+                table_end += 1
+            if (not 2 <= len(headers) <= 6 or len(headers) != len(_cells(lines[i + 1]))
+                    or not _TABLE_SUBJECT.fullmatch(headers[0])
+                    or not all(_TABLE_FIELD.fullmatch(cell) for cell in headers[1:])):
+                continue
+            yield from _table_facts(headers, lines[i + 2:table_end])
+        elif for_routing:
+            yield raw
+
+
+def filtered_lines(message: str, *, for_routing: bool = False):
+    """表格转成事实句后和普通正文一样检查。项目提示不上传原始表格。"""
+    if not isinstance(message, str) or len(message) > MAX_INPUT:
+        return
+    for raw in _source_lines(message, for_routing):
+        if len(raw) > MAX_RESULT * 3:
             continue
         line = LINK.sub(r"\1", raw).replace("**", "").strip(" \t*#-•")
+        line = _EMPTY_USAGE_LABEL.sub("Token 用量标题", line)
         if not line or sensitive_line(line) or "?" in line or "？" in line:
             continue
         spans = INLINE.findall(line)
@@ -136,8 +291,6 @@ def filtered_lines(message: str, *, for_routing: bool = False):
             continue
         prose = INLINE.sub("字段", line)
         if LOCAL_PATH.search(prose) or "\x60" in prose:
-            continue
-        if for_routing and raw.startswith(("    ", "\t")):
             continue
         if for_routing and spans:
             # 普通行不拿行内代码推断项目。表格中允许反引号标注的简单名称，不使用 API 路径。
@@ -147,9 +300,9 @@ def filtered_lines(message: str, *, for_routing: bool = False):
         yield line
 
 
-# 独立标题不占用八行配额。带数字、状态或结论的行继续按正文判断。
+# 独立标题不占用摘要配额。带数字、状态或结论的行继续按正文判断。
 _HEADING = re.compile(
-    r"^(?:[一二三四五六七八九十0-9]+[、.．]\\s*)?(?:本次|线上|本轮|上轮|部署后)?(?:对话)?"
+    r"^(?:[一二三四五六七八九十0-9]+[、.．]\s*)?(?:本次|线上|本轮|上轮|部署后)?(?:对话)?"
     r"(?:回放|回归|上线|部署|接口|功能|验收|性能|验证|测试|检查|升级|修复|优化|改动){1,3}"
     r"(?:结果|情况|总结|明细|报告|清单|概览|说明|内容)?[：:。]?$"
 )
@@ -253,13 +406,57 @@ def checked_lines(message):
 
 def recheck_summary(message):
     """服务端只复核已选内容安全性，不用逐行长度规则重新丢弃整轮选出的结论。"""
-    if not isinstance(message, str) or len(message) > MAX_RESULT:
+    if not isinstance(message, str) or len(message) > MAX_RESULT or "|" in message:
         return ""
     return "\n".join(list(checked_lines(message))[:MAX_LINES])
 
 
+_TECH_RESULT = re.compile(
+    r"备份|核验|恢复|发布|上线|回滚|生产环境|回归|验收|测试通过|服务正常|已部署|"
+    r"模型|向量|语义|架构|隐私|权限|过滤|重要度|准确率|完整性|继承|脱敏|自动入库|摘要上限|行上限|"
+    r"tokens?|"
+    r"\d+(?:\.\d+)?\s*(?:%|ms\b|毫秒|分钟|小时|MiB\b|MB\b|条记录|项测试)", re.I
+)
+_TEMPORARY = re.compile(
+    r"本轮回复自身|等(?:待)?宿主钩子|还在等待|稍后再看|正在(?:检查|核对|确认|处理)|"
+    r"待(?:钩子|会话).*确认|接下来我会|我(?:将|会)先|还有待确认"
+)
+
+
+def _fact_line(line):
+    """本机及服务端都能识别转换后的短事实，不依赖语义模型是否可用。"""
+    first, separator, _ = line.partition("，")
+    return bool(separator and line.endswith("。") and (
+        first in ("保存检查", "检查结果") or _TABLE_SUBJECT.fullmatch(first.partition(" ")[0])
+    ))
+
+
+def fit_summary(lines, scores=None):
+    """共用整句预算。优先保留技术结论和对照数据，同级按模型分数选择，最终恢复原始行序。"""
+    scores = scores or {}
+    candidates = list(dict.fromkeys(lines))
+
+    def priority(line):
+        if _TEMPORARY.search(line) and not re.search(r"误判|误过滤|遗漏|丢失|挤掉|占用了", line):
+            return (0, 0)
+        if _fact_line(line) or _TECH_RESULT.search(line):
+            return (2, scores.get(line, 0))
+        return (1, scores.get(line, 0))
+
+    selected = set()
+    remaining = MAX_RESULT
+    for line in sorted(candidates, key=priority, reverse=True):
+        cost = len(line) + bool(selected)
+        if line and cost <= remaining:
+            selected.add(line)
+            remaining -= cost
+        if len(selected) == MAX_LINES:
+            break
+    return "\n".join(line for line in candidates if line in selected)
+
+
 def summarize(message: str, include_general: bool = False) -> str:
-    """选取至多八条不含敏感标记的结果或遗留问题。代码块和疑问句不进入共享层。"""
+    """用整轮摘要预算选取事实和成果。代码块和疑问句不进入共享层。"""
     lines = list(checked_lines(message))
     scores = turn_scores(lines) if include_general else {}
     clean = []
@@ -281,16 +478,6 @@ def summarize(message: str, include_general: bool = False) -> str:
             len(line) >= 25 or re.search(r"[^，,；;。]{3,}[，,；;][^，,；;。]{3,}", line)
         )
         substantive = include_general and (usage or policy or _SHORT_CHANGE.search(line) or statement)
-        if RESULT.search(line) or technical or substantive or compact or semantic:
+        if _fact_line(line) or RESULT.search(line) or technical or substantive or compact or semantic:
             clean.append(line)
-    # 超额时优先保留语义明确的成果，再恢复行序；不把截断的半句写入摘要。
-    selected = set()
-    remaining = MAX_RESULT
-    for line in sorted(clean, key=lambda item: scores.get(item, 0), reverse=True):
-        cost = len(line) + bool(selected)
-        if cost <= remaining:
-            selected.add(line)
-            remaining -= cost
-        if len(selected) == MAX_LINES:
-            break
-    return "\n".join(line for line in clean if line in selected)
+    return fit_summary(clean, scores)

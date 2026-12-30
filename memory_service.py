@@ -29,7 +29,7 @@ from memory_server import (
 from memory_server.access import Principal
 from memory_server.project_routing import PERSONAL, route_turn
 from memory_server import project_spaces
-from hook_summary import recheck_summary, summarize
+from hook_summary import MAX_LINES, MAX_RESULT, recheck_summary, summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
 from memory_server.errors import Problem, require
 from memory_server.http import Endpoints, MemoryHandler
@@ -191,15 +191,21 @@ def lifecycle(c, user, op, d):
         require(user.writable(project), "项目没有写权限", 403)
         routes = d.get("routes")
         if routes is not None:
-            require(isinstance(routes, list) and 1 <= len(routes) <= 4, "无效的归类结果")
+            require(isinstance(routes, list) and 1 <= len(routes) <= MAX_LINES, "无效的归类结果")
             targets = {}
+            # 按整轮累计分组之间的换行，防止拆分请求绕过摘要上限。
+            remaining = MAX_RESULT + 1
+            lines_left = MAX_LINES
             for route in routes:
                 require(isinstance(route, dict), "无效的归类结果")
                 target = user.normalize_project(route.get("project"))
                 text = route.get("summary")
                 require(target and user.writable(target), "项目没有写权限", 403)
-                require(target not in targets and isinstance(text, str) and 0 < len(text) <= 640,
+                require(target not in targets and isinstance(text, str) and 0 < len(text) <= MAX_RESULT,
                         "无效的归类摘要")
+                remaining -= len(text) + 1
+                lines_left -= len(text.splitlines())
+                require(remaining >= 0 and lines_left >= 0, "整轮摘要超过限制")
                 label = route.get("display_name")
                 if not (user.desktop_projects and re.fullmatch(r"codex-local-[a-f0-9]{24}", target)
                         and isinstance(label, str) and 1 <= len(label.strip()) <= 80

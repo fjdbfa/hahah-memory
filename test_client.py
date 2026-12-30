@@ -126,20 +126,20 @@ class AdapterTest(unittest.TestCase):
         self.assertNotIn("密码", str(self.requests))
 
     def test_local_clue_never_copies_table_or_extra_lines(self):
-        """标题或表格即使在第八条之后也能提供标识，发往后台的文字只有摘要。"""
+        """未成表的片段仅提供本机线索，超预算的后续普通行不上传。"""
         self.config.update(default_private_project="codex-local-personal", route_by_content=True,
                            semantic_project_routing=True, routing_aliases={"demo": ["星图平台"]})
-        results = "\n".join(f"已完成第{i}项回归测试。" for i in range(8))
+        results = "\n".join(f"已完成第{i}项回归测试。" for i in range(16))
         for clue in ("| 项目 | 星图平台 | 内部详单 |", "归属 | 星图平台 | 已完成内部检查", "### 星图平台"):
             with self.subTest(clue=clue):
                 self.run_event(hook_event_name="Stop", turn_id="fixture-turn",
-                               last_assistant_message=results + "\n" + clue + "\n第九行已完成复测。")
+                               last_assistant_message=results + "\n" + clue + "\n第十七行已完成复测。")
                 payload = self.requests[-1][1]
                 self.assertEqual(payload["turn_project"], "demo")
                 self.assertEqual(payload["routes"][0]["summary"], results)
                 self.assertNotIn("星图平台", str(payload))
                 self.assertNotIn("内部", str(payload))
-                self.assertNotIn("第九行", str(payload))
+                self.assertNotIn("第十七行", str(payload))
         self.requests.clear()
         self.run_event(hook_event_name="Stop", turn_id="fixture-turn",
                        last_assistant_message="项目 | 星图平台已完成部署\n---|---\n| 已通过 | 验收 |")
@@ -210,13 +210,13 @@ class AdapterTest(unittest.TestCase):
         from hook_summary import recheck_summary
 
         short = "短句结合技术语义和本地向量模型判断。"
-        first = [f"已完成第{i}项复核。" for i in range(8)]
+        first = [f"已完成第{i}项复核。" for i in range(16)]
         unsafe = "密码=synthetic_value"
         text = "\n".join(first + ["**上轮对话回放结果**", unsafe, short])
         with patch("hook_summary.turn_scores", return_value={short: 0.9}) as score:
             result = summarize(text, True)
             score.assert_called_once_with(first + [short])
-        self.assertEqual(result.splitlines(), first[:7] + [short])
+        self.assertEqual(result.splitlines(), first[:15] + [short])
         self.assertEqual(recheck_summary(short + "\n" + unsafe), short)
 
     def test_concise_technical_lines(self):

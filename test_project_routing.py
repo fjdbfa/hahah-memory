@@ -121,6 +121,18 @@ class ProjectRoutingTest(unittest.TestCase):
                 with self.subTest(text=text):
                     self.assertEqual(route_lines(self.offline, [(text, PERSONAL)], ALLOWED), [project])
 
+    def test_missing_name_is_not_an_incidental_reference(self):
+        """对归类规则的描述可沿用主项目，实际旁述和个人信息仍然隔离。"""
+        lines = [
+            ("Hahah 已上线。", MEMORY),
+            ("已验证未明确提及项目名称时的自动记忆归类。", PERSONAL),
+            ("未直接提及项目名，仅供参考。", PERSONAL),
+            ("未提及项目名称，顺便提到 9598 知识库。", PERSONAL),
+            ("未提及项目名，我的日历已更新。", PERSONAL),
+        ]
+        result = classify_lines(self.offline, lines, ALLOWED, same_turn=True)
+        self.assertEqual([project for project, _ in result], [MEMORY, MEMORY, PERSONAL, PERSONAL, PERSONAL])
+
     def test_alias_collision_and_authorization(self):
         extra = {"other": {"星河计划", "Hahah"}, "second": {"星河计划"}}
         lines = [("星河计划发布成功", "other"), ("已完成 Hahah 升级", MEMORY)]

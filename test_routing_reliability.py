@@ -171,6 +171,25 @@ class RoutingReliabilityTest(unittest.TestCase):
                     "SELECT 1 FROM routed_turn_plans WHERE instr(plan, 'synthetic_example') > 0"
                 ).fetchone())
 
+            # 两组重归到同一项目，最终每行都保留；超出整轮预算的请求必须整体拒绝。
+            details = [f"Hahah 已完成第{i}组检查，" + "新增测试覆盖。" * 5 for i in range(16)]
+            long_routes = [
+                {"project": project, "summary": "\n".join(details[:8])},
+                {"project": PERSONAL, "summary": "\n".join(details[8:])},
+            ]
+            long_turn = dict(routed, turn_id="wide-summary", routes=long_routes)
+            outcome = service.dispatch(desktop, "task_complete", long_turn)
+            self.assertEqual(len(outcome["ids"]), 1)
+            self.assertFalse(service.dispatch(desktop, "task_complete", long_turn)["saved"])
+            with service.closing(service.db()) as connection:
+                saved = connection.execute("SELECT content FROM memories WHERE id=?", outcome["ids"]).fetchone()
+                self.assertGreater(len(saved["content"]), 640)
+                self.assertEqual(saved["content"], "\n".join(details))
+            for extra in ("\n第十七行已完成。", "字" * 600):
+                invalid = [long_routes[0], dict(long_routes[1], summary=long_routes[1]["summary"] + extra)]
+                with self.assertRaises(Problem):
+                    service.dispatch(desktop, "task_complete", dict(routed, turn_id="overflow", routes=invalid))
+
             service.dispatch(admin, "project_manage", {"action": "archive", "project": project})
             ignored = dict(hinted, project=PERSONAL, turn_id="archived-hint", routes=[
                 {"project": PERSONAL, "summary": "新版本上线成功，生产库已备份。"},

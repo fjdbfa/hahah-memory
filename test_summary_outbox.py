@@ -26,7 +26,8 @@ class SummaryQueueTest(unittest.TestCase):
                 "last_assistant_message": (
                     "已完成线上部署。\n| 星图平台 | 内部标记 |\n密码已更新。\n"
                     "本轮不额外消耗 Token。\n已核对 Token 费用，token=demo_value。\n"
-                    "凭据过滤规则已更新。\n已优化密钥过滤，密钥=demo_value"
+                    "凭据过滤规则已更新。\n已优化密钥过滤，密钥=demo_value\n"
+                    "指标|优化前|优化后\n---|---|---\n耗时|12ms|8ms\nToken|x|999"
                 ),
             }
             memory_client.handle(event, config, Mock(side_effect=AssertionError("禁止访问外网")))
@@ -34,8 +35,9 @@ class SummaryQueueTest(unittest.TestCase):
             packet = outbox.protect(job.read_bytes(), decrypt=True)
             payload = json.loads(packet)["payload"]
             self.assertEqual(payload["turn_project"], "demo")
-            self.assertEqual(payload["routes"][0]["summary"], "已完成线上部署。\n本轮不额外消耗 Token。\n凭据过滤规则已更新。")
-            for excluded in ("星图平台", "内部标记", "密码", "demo_value", "last_assistant_message", tmp):
+            self.assertEqual(payload["routes"][0]["summary"], "已完成线上部署。\n本轮不额外消耗 Token。\n"
+                             "凭据过滤规则已更新。\n指标 耗时，优化前 12ms，优化后 8ms。")
+            for excluded in ("星图平台", "内部标记", "密码", "demo_value", "999", "|", "last_assistant_message", tmp):
                 self.assertNotIn(excluded, str(payload))
 
     def test_persist_retry_acknowledge_and_deduplicate(self):
