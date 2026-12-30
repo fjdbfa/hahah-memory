@@ -149,7 +149,7 @@ def open_session(c, sid, actor, project, context, start):
         return out
 
 
-def complete(c, sid, turn, text, write, include_general=False, *, selected=False):
+def complete(c, sid, turn, text, write, include_general=False, *, selected=False, routed_scope=None):
     """每个宿主轮次只提交一次。任务引用与原文一起提交，失败一起回滚。"""
     turn = fingerprint(identifier(turn))
     summary = recheck_summary(text) if selected else summarize(text, include_general=include_general)
@@ -157,7 +157,13 @@ def complete(c, sid, turn, text, write, include_general=False, *, selected=False
         return {"ok": True, "saved": False, "reason": "filtered"}
     with c:
         c.execute("BEGIN IMMEDIATE")
-        if not c.execute("SELECT 1 FROM hook_session WHERE sid=?", (sid,)).fetchone():
+        registered = c.execute("SELECT 1 FROM hook_session WHERE sid=?", (sid,)).fetchone()
+        if not registered and routed_scope is not None:
+            # 分组写入只能补建目标空间。已存在的会话只在实际读取通知时推进游标。
+            actor, project = routed_scope
+            c.execute("INSERT INTO hook_session(sid,actor,project,touched,cursor) VALUES (?,?,?,unixepoch(),?)",
+                      (sid, actor, project, latest(c, project)))
+        elif not registered:
             raise ValueError("未开始会话")
         existing = c.execute("SELECT mid FROM hook_task WHERE sid=? AND turn=?", (sid, turn)).fetchone()
         if existing:

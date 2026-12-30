@@ -14,6 +14,7 @@ BASE = Path(__file__).resolve().parent
 if sys.flags.isolated:
     sys.path.insert(0, str(BASE))
 from attachment_inbox import protect
+import memory_client
 
 MAX_PENDING = 128
 MAX_AGE = 86400
@@ -28,6 +29,12 @@ def binding(config):
     return hashlib.sha256(json.dumps(scope, sort_keys=True).encode()).hexdigest()
 
 
+def key_hash(config):
+    """只将不可逆的作者凭据指纹写进 DPAPI 密文，凭据本身不落盘。"""
+    key = memory_client.credential(config["key_env"])
+    return hashlib.sha256(key.encode("ascii")).hexdigest()
+
+
 def queue_path():
     directory = BASE / "pending-summaries"
     directory.mkdir(exist_ok=True)
@@ -39,14 +46,16 @@ def queue_path():
 def submit(config, payload):
     """先以当前用户的 DPAPI 加密落盘，再启动后台投递。"""
     directory = queue_path()
-    identity = [binding(config), payload["session_id"], payload["project"], payload["turn_id"]]
+    target, author = binding(config), key_hash(config)
+    identity = [target, author, payload["session_id"], payload["project"], payload["turn_id"]]
     ticket = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
     job = directory / (ticket + ".job")
     if any(job.with_suffix(ext).exists() for ext in (".job", ".done", ".failed")):
         return
     if len(list(directory.glob("*.job"))) >= MAX_PENDING:
         raise OSError("summary queue full")
-    packet = protect(json.dumps({"binding": identity[0], "payload": payload}).encode())
+    # 新旧格式互不投递。旧 worker 只识别 binding，无法校验作者。
+    packet = protect(json.dumps({"target": target, "key_hash": author, "payload": payload}).encode())
     with tempfile.NamedTemporaryFile(dir=directory, delete=False) as temp:
         temp.write(packet)
         temp.flush()
@@ -65,51 +74,68 @@ def kick():
                          stderr=subprocess.DEVNULL, close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def drain_jobs(directory, config, send):
-    """优先处理较早的轮次，失败的轮次保留供后续触发重试。"""
+def drain_jobs(directory, config, send, *, attempted=None):
+    """本次唤醒期间补扫新任务，每个轮次最多发送三次，失败留待后续唤醒。"""
+    if attempted is None:
+        attempted = set()
     for receipt in directory.glob("*.done"):
         if time.time() - receipt.stat().st_mtime > MAX_AGE:
             receipt.unlink(missing_ok=True)
-    for job in sorted(directory.glob("*.job"), key=lambda path: path.stat().st_mtime):
-        if job.resolve() != job or len(job.stem) != 64:
-            continue
+    while True:
+        pending = [job for job in directory.glob("*.job") if job not in attempted]
+        if not pending:
+            return
+        for job in sorted(pending, key=lambda path: path.stat().st_mtime_ns):
+            attempted.add(job)
+            if job.resolve() == job and len(job.stem) == 64:
+                drain_one(job, config, send)
+
+
+def drain_one(job, config, send):
+    """旧格式缺少作者证明，或配置、凭据改变时保留密文，禁止改投。"""
+    try:
         if time.time() - job.stat().st_mtime > MAX_AGE:
             job.replace(job.with_suffix(".failed"))
-            continue
-        try:
-            item = json.loads(protect(job.read_bytes(), decrypt=True))
-            if item["binding"] != binding(config):
+            return
+        item = json.loads(protect(job.read_bytes(), decrypt=True))
+        if item.get("target") != binding(config) or not item.get("key_hash"):
+            job.replace(job.with_suffix(".failed"))
+            return
+        for pause in (0, 2, 8):
+            if pause:
+                time.sleep(pause)
+            if item["key_hash"] != key_hash(config):
                 job.replace(job.with_suffix(".failed"))
+                return
+            try:
+                response = send(config, "task_complete", item["payload"], expected_key_hash=item["key_hash"])
+            except (OSError, ValueError, RuntimeError, http.client.HTTPException):
                 continue
-            for pause in (0, 2, 8):
-                if pause:
-                    time.sleep(pause)
-                try:
-                    response = send(config, "task_complete", item["payload"])
-                    if response.get("ok") is True:
-                        job.with_suffix(".done").touch()
-                        job.unlink()
-                        break
-                except (OSError, ValueError, RuntimeError, http.client.HTTPException):
-                    continue
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
+            if response.get("ok") is True:
+                job.with_suffix(".done").touch()
+                job.unlink()
+                return
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
 
 
 def main():
     import msvcrt
     directory = queue_path()
-    sys.path.insert(0, str(BASE))
-    from memory_client import request
     config = json.loads((BASE / "client.local.json").read_text("utf-8-sig"))
     if config.get("queue_summaries") is not True:
         return
-    with (directory / "worker.lock").open("a+b") as handle:
-        try:
-            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
+    attempted = set()
+    while True:
+        with (directory / "worker.lock").open("a+b") as handle:
+            try:
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            except OSError:
+                return
+            drain_jobs(directory, config, memory_client.request, attempted=attempted)
+        # 先释放锁再复查。此前抢锁失败者留下的任务由本进程接手，此后新进程能自行抢锁。
+        if not any(job not in attempted for job in directory.glob("*.job")):
             return
-        drain_jobs(directory, config, request)
 
 
 if __name__ == "__main__" and sys.platform == "win32":

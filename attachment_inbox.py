@@ -263,7 +263,26 @@ def deliver(payload, send):
         try:
             result = send(payload)
             row = result.get("file") or {}
-            if result.get("ok") and row.get("file_id") and row.get("layer") == "agent":
+            if not result.get("ok") or not row.get("file_id"):
+                continue
+            if row.get("layer") == "agent":
+                return True
+            # 只接受服务端核实过同作者、同项目、同来源且内容已存在的共享回执。
+            source = payload.get("source_id")
+            project = str(payload.get("project") or "").strip()
+            if (
+                row.get("layer") == "project"
+                and result.get("duplicate") is True
+                and result.get("source_duplicate") is True
+                and isinstance(source, str)
+                and source.strip()
+                and payload.get("layer", "agent") == "agent"
+                and project
+                and result.get("source_project", row.get("project")) == project
+                and row.get("can_manage") is True
+                and row.get("owner")
+                and (not payload.get("agent") or row["owner"] == payload["agent"])
+            ):
                 return True
         except (ValueError, OSError, http.client.HTTPException, RuntimeError):
             continue

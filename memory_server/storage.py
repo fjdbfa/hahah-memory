@@ -174,12 +174,16 @@ def backup(base, db):
     target = folder / f"v5-{date.today()}.db"
     if not target.exists():
         temp = folder / (uuid.uuid4().hex + ".pending")
-        with closing(db()) as src, closing(sqlite3.connect(temp)) as dst:
-            src.backup(dst)
-            dst.execute("PRAGMA journal_mode=DELETE")
-            require(dst.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "备份校验失败")
-        backup_objects(base, temp, target)
-        os.replace(temp, target)
+        try:
+            with closing(db()) as src, closing(sqlite3.connect(temp)) as dst:
+                src.backup(dst)
+                dst.execute("PRAGMA journal_mode=DELETE")
+                require(dst.execute("PRAGMA integrity_check").fetchone()[0] == "ok", "备份校验失败")
+            backup_objects(base, temp, target)
+            os.replace(temp, target)
+        finally:
+            # 只清理本次未发布的快照，原件缺失时下次维护仍可重试。
+            temp.unlink(missing_ok=True)
         for f in sorted(folder.glob("v5-????-??-??.db"))[:-14]:
             if re.fullmatch(r"v5-\d{4}-\d\d-\d\d\.db", f.name) and not f.is_symlink():
                 f.unlink()

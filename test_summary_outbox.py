@@ -1,5 +1,7 @@
 """本机摘要队列只用合成负载测试。"""
+import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -12,6 +14,98 @@ import memory_client
 
 @unittest.skipUnless(sys.platform == "win32", "使用 Windows DPAPI")
 class SummaryQueueTest(unittest.TestCase):
+    def setUp(self):
+        # 凭据均为合成值，禁止回退读取 Windows 用户注册表及真实队列。
+        self.enterContext(patch.dict(os.environ, TEST_ONLY="fixture-author-a"))
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(outbox, "BASE", self.base))
+        self.enterContext(patch.object(outbox.time, "sleep"))
+        self.config = {"endpoint": "https://fixture.invalid/memory", "key_env": "TEST_ONLY",
+                       "queue_summaries": True}
+        self.payload = {"session_id": "offline-fixture", "project": "demo", "turn_id": "a"}
+        self.directory = outbox.queue_path()
+
+    def test_changed_credential_cannot_replay_private_summary(self):
+        outbox.submit(self.config, self.payload)
+        job, = self.directory.glob("*.job")
+        self.assertNotIn(b"fixture-author-a", outbox.protect(job.read_bytes(), True))
+        os.environ["TEST_ONLY"] = "fixture-author-b"
+        send = Mock(return_value={"ok": True})
+        outbox.drain_jobs(self.directory, self.config, send)
+        send.assert_not_called()
+        self.assertTrue(job.with_suffix(".failed").exists())
+        # 旧作者的隔离任务不占用新作者的同名轮次。
+        outbox.submit(self.config, self.payload)
+        outbox.drain_jobs(self.directory, self.config, send)
+        self.assertEqual(send.call_count, 1)
+
+    def test_unbound_legacy_packet_is_quarantined(self):
+        job = self.directory / ("a" * 64 + ".job")
+        legacy = {"binding": outbox.binding(self.config), "payload": self.payload}
+        sealed = outbox.protect(json.dumps(legacy).encode())
+        job.write_bytes(sealed)
+        send = Mock(return_value={"ok": True})
+        outbox.drain_jobs(self.directory, self.config, send)
+        send.assert_not_called()
+        self.assertEqual(job.with_suffix(".failed").read_bytes(), sealed)
+
+    def test_change_between_check_and_http_request_cannot_leak_payload(self):
+        outbox.submit(self.config, self.payload)
+
+        def send(*args, **kwargs):
+            os.environ["TEST_ONLY"] = "fixture-author-b"
+            return memory_client.request(*args, **kwargs)
+
+        with patch.object(memory_client.http.client, "HTTPSConnection") as connect:
+            response = connect.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b'{"ok":true}'
+            outbox.drain_jobs(self.directory, self.config, send)
+            connect.assert_not_called()
+        self.assertFalse(any(self.directory.glob("*.done")))
+
+    def test_enqueue_during_retry_drains_without_another_wake(self):
+        calls = []
+
+        def send(config, op, payload, **kwargs):
+            calls.append(payload["turn_id"])
+            if len(calls) == 1:
+                outbox.submit(config, dict(self.payload, turn_id="b"))
+                raise OSError("offline")
+            return {"ok": True}
+
+        outbox.submit(self.config, self.payload)
+        outbox.drain_jobs(self.directory, self.config, send)
+        self.assertEqual(calls, ["a", "a", "b"])
+        self.assertFalse(any(self.directory.glob("*.job")))
+
+    def test_handoff_after_final_scan_does_not_retry_exhausted_job(self):
+        # A 的重试已耗尽，B 在最后一次扫描结束、锁尚未释放时入队并唤醒另一 worker。
+        (self.base / "client.local.json").write_text(json.dumps(self.config), encoding="utf8")
+        outbox.submit(self.config, self.payload)
+        drain = outbox.drain_jobs
+        calls = []
+        arrived = False
+
+        def send(config, op, payload, **kwargs):
+            calls.append(payload["turn_id"])
+            return {"ok": payload["turn_id"] == "b"}
+
+        def drain_then_enqueue(*args, **kwargs):
+            nonlocal arrived
+            result = drain(*args, **kwargs)
+            if not arrived:
+                arrived = True
+                outbox.submit(self.config, dict(self.payload, turn_id="b"))
+                outbox.main()
+            return result
+
+        with (patch.object(memory_client, "request", send), patch.object(sys, "path", sys.path.copy()),
+              patch.object(outbox, "drain_jobs", drain_then_enqueue)):
+            outbox.main()
+        self.assertEqual(calls, ["a", "a", "a", "b"])
+        self.assertEqual(len(list(self.directory.glob("*.job"))), 1)
+
     def test_table_clue_queue_contains_only_id_and_filtered_summary(self):
         """用合成事件检查解密后的负载，表格、原始回复、路径和敏感行都不能进入队列。"""
         with tempfile.TemporaryDirectory() as tmp, patch.object(outbox, "BASE", Path(tmp)), patch.object(outbox, "kick"):
@@ -58,7 +152,8 @@ class SummaryQueueTest(unittest.TestCase):
                 self.assertEqual(send.call_count,3)
                 send = Mock(return_value={"ok":True, "saved":False, "ids":[1]})
                 outbox.drain_jobs(directory,config,send)
-                send.assert_called_once_with(config,"task_complete",payload)
+                send.assert_called_once_with(config, "task_complete", payload,
+                                             expected_key_hash=hashlib.sha256(b"fixture-author-a").hexdigest())
             self.assertFalse(job.exists())
             self.assertTrue(job.with_suffix(".done").exists())
             outbox.submit(config,payload)

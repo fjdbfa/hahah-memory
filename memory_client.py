@@ -42,7 +42,7 @@ def credential(name: str) -> str:
     return value
 
 
-def request(config: dict, op: str, body: dict) -> dict:
+def request(config: dict, op: str, body: dict, *, expected_key_hash: str | None = None) -> dict:
     """只连接本机配置指定的服务。明确允许时可使用 HTTP，且始终拒绝重定向。"""
     url = urlsplit(config["endpoint"])
     allowed_schemes = ("https", "http") if config.get("allow_http") is True else ("https",)
@@ -56,9 +56,13 @@ def request(config: dict, op: str, body: dict) -> dict:
         or (op not in EVENTS.values() and op != "file_upload")
     ):
         raise ValueError("服务地址不合法")
+    # 重试时，校验和请求头必须使用同一次读取的凭据，避免切换作者的时间窗口。
+    key = credential(config["key_env"])
+    if expected_key_hash is not None and hashlib.sha256(key.encode("ascii")).hexdigest() != expected_key_hash:
+        raise ValueError("作者凭据已变化")
     headers = {
         "Content-Type": "application/json",
-        "Authorization": "Bearer " + credential(config["key_env"]),
+        "Authorization": "Bearer " + key,
     }
     secure = url.scheme == "https"
     connection = http.client.HTTPSConnection if secure else http.client.HTTPConnection
@@ -210,11 +214,11 @@ def turn_project(message, projects, aliases, fallback):
     return next(iter(choices)) if len(choices) == 1 else None
 
 
-def route_summary(summary, projects, configured_names, fallback):
+def route_summary(summary, projects, configured_names, fallback, *, positions=None):
     """只在摘要行明确指向一个已有项目时归类。模糊或混合的行留在个人空间。"""
     names = project_names(projects, configured_names)
     groups = {}
-    for line in summary.splitlines():
+    for index, line in enumerate(summary.splitlines()):
         text = line.casefold()
         matched = {
             project for project, aliases in names.items()
@@ -228,6 +232,8 @@ def route_summary(summary, projects, configured_names, fallback):
             matched.clear()
         project = next(iter(matched)) if len(matched) == 1 else fallback
         groups.setdefault(project, []).append(line)
+        if positions is not None:
+            positions.setdefault(project, []).append(index)
     return {project: "\n".join(lines) for project, lines in groups.items()}
 
 
@@ -292,7 +298,8 @@ def handle(data: dict, config: dict, post=request) -> dict:
             aliases = {target: list(names) for target, names in config.get("routing_aliases", {}).items()}
             for target, name in display_names.items():
                 aliases.setdefault(target, []).append(name)
-            groups = route_summary(summary, projects, aliases, fallback)
+            positions = {}
+            groups = route_summary(summary, projects, aliases, fallback, positions=positions)
             routes = [
                 {"project": target, "summary": text, "display_name": display_names.get(target)}
                 for target, text in groups.items()
@@ -300,6 +307,10 @@ def handle(data: dict, config: dict, post=request) -> dict:
             payload = dict(body, turn_id=turn, routes=routes)
             if config.get("semantic_project_routing") is True:
                 payload["semantic_projects"] = sorted(set(projects.values()))[:64]
+                # 仅为重新分组的摘要附上原行序，不重复发送正文或过滤前的内容。
+                order = [i for project in groups for i in positions[project]]
+                if order != sorted(order):
+                    payload["line_order"] = order
                 # 仅附上本来就在候选列表中的标识。原始回复和表格不能进入请求或重试队列。
                 hint = turn_project(data.get("last_assistant_message"), projects, aliases, fallback)
                 if hint in payload["semantic_projects"]:

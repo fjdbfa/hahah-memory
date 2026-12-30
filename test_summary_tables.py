@@ -3,10 +3,67 @@ import unittest
 from unittest.mock import patch
 
 import hook_summary as summary
+from memory_server import project_routing as routing
+from memory_server.access import Principal
 from memory_server.assessment import assess
+from memory_server.encoder import LocalEncoder
 
 
 class SummaryTableTest(unittest.TestCase):
+    def test_textual_version_changes_keep_both_sides(self):
+        table = ("优化项|V5.4.12|V5.4.13\n---|---|---\n"
+                 "摘要行数|8 行|16 行\n字符上限|640|1200\n"
+                 "表格数据|仅参与归类|提取有效数据并保存\n"
+                 "Token 用量说明|可能误过滤|增强上下文判断\n"
+                 "技术明细|容易被临时说明挤掉|优先保留技术成果\n"
+                 "敏感信息|行级过滤|增加表头、单元格及整句检查")
+        text = summary.summarize(table, True)
+        self.assertEqual(text.splitlines(), [
+            "优化项 摘要行数，V5.4.12 8 行，V5.4.13 16 行。",
+            "优化项 字符上限，V5.4.12 640，V5.4.13 1200。",
+            "优化项 表格数据，V5.4.12 仅参与归类，V5.4.13 提取有效数据并保存。",
+            "优化项 Token 用量说明，V5.4.12 可能误过滤，V5.4.13 增强上下文判断。",
+            "优化项 技术明细，V5.4.12 容易被临时说明挤掉，V5.4.13 优先保留技术成果。",
+            "优化项 敏感信息，V5.4.12 行级过滤，V5.4.13 增加表头、单元格及整句检查。",
+        ])
+        self.assertEqual(summary.recheck_summary(text), text)
+
+    def route_table(self, table):
+        """测试服务端独立识别的项目名，不需要数据库或向量模型。"""
+        names = {"codex-local-sky": {"星河计划"}}
+        projects = ["shared-memory", "codex-local-kb95598", *names]
+        writer = Principal("example", {"role": "writer", "projects": [*projects, routing.PERSONAL]})
+        text = summary.recheck_summary(summary.summarize(table, True))
+        targets = {routing.PERSONAL: (text, None, "route-personal")}
+        with patch.object(routing, "project_names", return_value=names):
+            plan = routing.route_turn(None, writer, LocalEncoder(), targets, projects, set())
+        return {project: group[0] for project, group in plan.items()}
+
+    def test_save_status_does_not_change_project(self):
+        table = "内容|是否保存\n---|---\nHahah 已完成版本升级|是\n9598 知识库已完成接口测试|"
+        for status, expected in (("是", "已保存"), ("否", "未保存")):
+            with self.subTest(status=status):
+                self.assertEqual(self.route_table(table + status), {
+                    "shared-memory": "保存检查，已保存「Hahah 已完成版本升级」。",
+                    "codex-local-kb95598": f"保存检查，{expected}「9598 知识库已完成接口测试」。",
+                })
+
+    def test_only_same_project_and_scope_compact(self):
+        table = ("内容|是否保存\n---|---\n星河计划已备份|是\n星河计划已上线|是\n"
+                 "星河计划个人笔记，仅自己可见|是\nHahah 已完成升级|是")
+        self.assertEqual(self.route_table(table), {
+            "codex-local-sky": "保存检查，已保存「星河计划已备份」、「星河计划已上线」。",
+            routing.PERSONAL: "保存检查，已保存「星河计划个人笔记，仅自己可见」。",
+            "shared-memory": "保存检查，已保存「Hahah 已完成升级」。",
+        })
+
+    def test_check_results_cannot_join_different_projects(self):
+        table = "检查项|实际结果\n---|---\n判断依据|星河计划已通过\n技术明细完整性|Hahah 已通过"
+        self.assertEqual(self.route_table(table), {
+            "codex-local-sky": "检查结果，判断依据「星河计划已通过」。",
+            "shared-memory": "检查结果，技术明细完整性「Hahah 已通过」。",
+        })
+
     def test_comparisons_preserve_column_meaning(self):
         table = ("| 测试指标 | 优化前 | 优化后 |\n|:---|---:|---:|\n"
                  "| 响应耗时 | 520 ms | **95 ms** |\n| 召回率 | 65.5% | 90% |\n"

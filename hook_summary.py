@@ -157,11 +157,29 @@ _TABLE_VALUE = re.compile(
 _MEASUREMENT = re.compile(
     r"[+-]?\d+(?:[.,/]\d+)*(?:\s*(?:%|个|枚|条|次|万|千|元|ms|s|秒|毫秒|[kmg]i?b))?", re.I
 )
+_TABLE_PROSE = re.compile(r"[\u4e00-\u9fff]{2,}[\u4e00-\u9fff、，,。；; ]*")
+_TOKEN_RULE = re.compile(r"(?:说明|规则|策略|机制|过滤|识别|判断|校验)$")
 
 
 def _cells(raw):
     """不尝试还原转义竖线或嵌套代码，遇到歧义时跳过。"""
     return [cell.strip().replace("**", "") for cell in raw.strip().removeprefix("|").removesuffix("|").split("|")]
+
+
+def _text_change(headers, label, results):
+    """只在明确的前后对照列中接纳文字差异，不把普通结果栏扩展成任意键值表。"""
+    if len(results) != 2 or results[0] == results[1] or not all(_TABLE_PROSE.fullmatch(v) for v in results):
+        return False
+    if _TOKEN.search(label):
+        # 两侧都需说明规则，防止一侧的正常描述给另一侧未知的中文短值放行。
+        if not _TOKEN_RULE.search(label) or not all(
+                _USAGE.search(v) or _POLICY.search(v) or re.search(r"识别|判断|检查|拦截|放行", v)
+                for v in results):
+            return False
+    before, after = (h.casefold() for h in headers[1:])
+    return ((before.endswith("前") and after == before[:-1] + "后")
+            or (before, after) in (("原版", "新版"), ("旧版", "新版"), ("基线", "当前"), ("before", "after"))
+            or (before != after and all(re.fullmatch(r"v\d+(?:\.\d+){1,3}", h) for h in (before, after))))
 
 
 def _table_fact(headers, values):
@@ -179,15 +197,18 @@ def _table_fact(headers, values):
                 or LINK.search(cell) or LOCAL_PATH.search(cell) or re.search(r"[\x00-\x1f|\\]", normalized)):
             return None
     label, *results = values
-    # 用量行只允许计量数据和检查状态，防止相邻列混入不明短值。
+    normalized_label = unicodedata.normalize("NFKC", label)
+    change = _text_change(headers, normalized_label, results)
+    # 仅明确的规则说明可以比较文字。实际用量行仍逐格限制为计量值或检查状态。
+    usage = _TOKEN.search(normalized_label) and not change
     for result in results:
         value = unicodedata.normalize("NFKC", result).strip()
         measured = _MEASUREMENT.fullmatch(value)
-        if _TOKEN.search(label) and not measured and value not in ("✅", "❌", "是", "否", "通过", "无"):
+        if usage and not measured and value not in ("✅", "❌", "是", "否", "通过", "无"):
             return None
         if not measured and re.fullmatch(r"[a-z0-9_-]+", value, re.I) and re.search(r"\d", value):
             return None
-    if not (any(_TABLE_VALUE.search(v) for v in results)
+    if not (change or any(_TABLE_VALUE.search(v) for v in results)
             or re.fullmatch(r"(?:所属)?项目|项目归属|判断依据", label)
             or all(v in ("是", "否") for v in results)):
         return None
@@ -202,22 +223,28 @@ def _table_fact(headers, values):
 
 
 def _table_facts(headers, rows):
-    """相邻同状态清单合并，数值对比和有独立项目归属的行仍逐行保留。"""
-    pending = ""
+    """归类之前保持一行一条事实，服务端才能识别本机未知的项目名和私有内容。"""
     for row in rows:
         if row.startswith(("    ", "\t")) or row.lstrip().startswith(">"):
             continue
-        cells = _cells(row)
-        fact = _table_fact(headers, cells)
-        if not fact or sensitive_line(fact):
-            continue
-        prefix = ""
-        if fact.startswith("保存检查，"):
-            prefix = fact.split("「", 1)[0]
-        elif fact.startswith("检查结果，") and cells[0] in (
-                "记忆编号", "入库时间", "自动重要度", "判断依据", "整轮统一归属",
-                "可见权限", "重复交接记忆", "技术明细完整性"):
-            prefix = "检查结果，"
+        fact = _table_fact(headers, _cells(row))
+        if fact and not sensitive_line(fact):
+            yield fact
+
+
+_COMPACT_CHECK = re.compile(
+    r"(?:(保存检查，(?:已保存|未保存))|"
+    r"(检查结果，)(?:记忆编号|入库时间|自动重要度|判断依据|整轮统一归属|可见权限|重复交接记忆|技术明细完整性))"
+    r"「[^「」]+」。"
+)
+
+
+def _compact_checks(lines):
+    """仅在目标空间确定后合并相邻的同类检查，保存状态必须相同，拼接后再次检查。"""
+    pending = ""
+    for fact in lines:
+        match = _COMPACT_CHECK.fullmatch(fact)
+        prefix = (match[1] or match[2]) if match else ""
         if prefix and pending.startswith(prefix) and len(pending) + len(fact) <= 110:
             combined = pending[:-1] + "、" + fact[len(prefix):]
             if not sensitive_line(combined):
@@ -431,10 +458,10 @@ def _fact_line(line):
     ))
 
 
-def fit_summary(lines, scores=None):
+def fit_summary(lines, scores=None, *, compact_checks=True):
     """共用整句预算。优先保留技术结论和对照数据，同级按模型分数选择，最终恢复原始行序。"""
     scores = scores or {}
-    candidates = list(dict.fromkeys(lines))
+    candidates = list(dict.fromkeys(_compact_checks(lines) if compact_checks else lines))
 
     def priority(line):
         if _TEMPORARY.search(line) and not re.search(r"误判|误过滤|遗漏|丢失|挤掉|占用了", line):
@@ -480,4 +507,5 @@ def summarize(message: str, include_general: bool = False) -> str:
         substantive = include_general and (usage or policy or _SHORT_CHANGE.search(line) or statement)
         if _fact_line(line) or RESULT.search(line) or technical or substantive or compact or semantic:
             clean.append(line)
-    return fit_summary(clean, scores)
+    # 开启内容归类时，客户端预算内保留独立事实，最终项目分组再调用 fit_summary 压缩。
+    return fit_summary(clean, scores, compact_checks=not include_general)

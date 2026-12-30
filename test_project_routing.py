@@ -148,6 +148,12 @@ class ProjectRoutingTest(unittest.TestCase):
         self.assertEqual(route_lines(self.offline, [("Hahah 和 9598 的方案已经确定", MEMORY)], ALLOWED),
                          [PERSONAL])
 
+    def test_numeric_amounts_are_not_project_lists(self):
+        for text in ("已核对 9598 和 2400 两笔费用。", "已核对 2400、95598 两笔费用。", "9598 与 95598 都是订单号。"):
+            with self.subTest(text=text):
+                self.assertEqual(route_lines(self.offline, [(text, KB)], ALLOWED), [PERSONAL])
+        self.assertEqual(route_lines(self.offline, [("9598 和 Hahah 项目联合发布。", KB)], ALLOWED), [PERSONAL])
+
     def test_desktop_name_and_boundary(self):
         extra = {"other": {"星河计划"}}
         lines = [("星河计划已升级", PERSONAL), ("另一篇笔记提到了星河计划", "other")]

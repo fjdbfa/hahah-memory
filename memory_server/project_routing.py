@@ -8,6 +8,7 @@ from hook_summary import RESULT, fit_summary, semantic_candidate_line, short_out
 from memory_semantics import unit
 
 from .assessment import PERSONAL_PREFERENCE, SENSITIVE_VALUE, private_intent
+from .errors import require
 from .turn_details import DELIVERY_EXAMPLES, is_delivery_detail, independent_context
 
 PERSONAL = "codex-local-personal"
@@ -121,6 +122,16 @@ def name_index(extra):
     return re.compile(r"(?<![a-z0-9_])(?:" + alternatives + r")(?![a-z0-9_])"), owners
 
 
+def _paired_project(matches, i, clause):
+    """并列词本身不能证明数字是项目，另一侧必须有明确的非数字项目名称。"""
+    for other in (i - 1, i + 1):
+        if 0 <= other < len(matches) and not matches[other][0].isdigit():
+            left, right = sorted((i, other))
+            if clause[matches[left].end():matches[right].start()].strip() in {"和", "与", "及", "、"}:
+                return True
+    return False
+
+
 def named_topic(text, previous, allowed, index):
     """返回唯一且可写的主题，明确歧义返回个人，只有无名称证据时才交给向量。"""
     pattern, owners = index
@@ -129,16 +140,13 @@ def named_topic(text, previous, allowed, index):
     topics = set()
     mentioned = False
     for clause in CLAUSE.split(text):
-        for match in pattern.finditer(clause):
+        matches = list(pattern.finditer(clause))
+        for i, match in enumerate(matches):
             mentioned = True
             before, after = clause[:match.start()], clause[match.end():].strip()
             if INCIDENTAL.search(before) or REFERENCE_TAIL.search(after):
                 continue
-            if match[0].isdigit() and not (
-                NUMBER_CONTEXT.search(after)
-                or re.search(r"(?:和|与|及|、)\s*$", before)
-                or re.match(r"^(?:和|与|及|、)", after)
-            ):
+            if match[0].isdigit() and not NUMBER_CONTEXT.search(after) and not _paired_project(matches, i, clause):
                 continue
             topics.update(owners[match[0]])
     if mentioned:
@@ -474,13 +482,19 @@ def select_outcomes(encoder, pieces):
     return [piece for i, piece in enumerate(pieces) if i not in rejected]
 
 
-def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, previous=None):
+def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, previous=None, line_order=None):
     """对单轮已过滤摘要生成分组计划。每个空间只保留一组，交由原有事务机制去重并写入。"""
     allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
     pieces = [
         (line, project) for project, (text, _, _) in targets.items()
         for line in text.splitlines()
     ]
+    # 只接受完整排列，位置基于已过滤的摘要。旧客户端不带行序时保持原行为。
+    if line_order is not None:
+        require(isinstance(line_order, list) and len(line_order) == len(pieces)
+                and all(type(i) is int for i in line_order)
+                and sorted(line_order) == list(range(len(pieces))), "摘要行序无效")
+        pieces = [piece for _, piece in sorted(zip(line_order, pieces, strict=True))]
     pieces = select_outcomes(encoder, pieces)
     names = project_names(c, user.name, allowed, targets)
     decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True, hint=hint, previous=previous)
@@ -490,7 +504,9 @@ def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, pr
     priority = {"route-personal": 0, "route-vector": 1, "route-name": 2, "route-turn": 3,
                 "route-followup": 4, "route-archived": 5}
     for (line, proposed), (destination, reason) in zip(pieces, decisions, strict=True):
-        if proposed in archived or destination in archived:
+        if not user.writable(proposed):
+            destination, reason = PERSONAL, "route-personal"
+        elif proposed in archived or destination in archived:
             destination, reason = PERSONAL, "route-archived"
         groups.setdefault(destination, []).append(line)
         if destination not in reasons or priority[reason] > priority[reasons[destination]]:
@@ -498,5 +514,5 @@ def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, pr
     labels = {target: label for target, (_, label, _) in targets.items()}
     return {
         project: (fit_summary(lines), labels.get(project), reasons[project])
-        for project, lines in groups.items() if user.allowed(project)
+        for project, lines in groups.items()
     }

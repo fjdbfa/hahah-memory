@@ -6,6 +6,24 @@ from hook_summary import filtered_lines, recheck_summary, sensitive_line, summar
 
 
 class TokenContextTest(unittest.TestCase):
+    def test_table_rules_are_not_usage_values(self):
+        """说明可描述前后差异，用量仍要求计量值，凭据或不明短值使整行失效。"""
+        table = ("优化项|优化前|优化后\n---|---|---\n"
+                 "Token 用量说明|可能误过滤|增强上下文判断\n"
+                 "Token 用量|800|600\n"
+                 "Token 用量|可能误过滤|增强上下文判断\n"
+                 "Token 用量说明|可能误过滤|甲乙\n"
+                 "Token 过滤规则|默认短值|增强上下文判断\n"
+                 "Token 用量说明|可能误过滤|默认 xy12\n"
+                 "Token 用量说明|可能误过滤|增强上下文判断，Token＝xy\n"
+                 "Token 过滤规则|原有过滤|增强判断，ghp_" + "x" * 16 + "\n"
+                 "敏感信息|行级过滤|新增检查 sk-" + "a" * 16)
+        expected = ["优化项 Token 用量说明，优化前 可能误过滤，优化后 增强上下文判断。",
+                    "优化项 Token 用量，优化前 800，优化后 600。"]
+        self.assertEqual(summarize(table, True).splitlines(), expected)
+        self.assertEqual(list(filtered_lines(table, for_routing=True)), expected)
+        self.assertEqual(recheck_summary("\n".join(expected)).splitlines(), expected)
+
     def test_usage_heading_and_plain_terms(self):
         """说明中的中英文冒号不应造成误删，摘要保留原有标点。"""
         for line in (

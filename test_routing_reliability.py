@@ -5,11 +5,104 @@ from pathlib import Path
 from unittest.mock import patch
 
 import memory_service as service
+import memory_client
 from memory_policy import VECTOR
 from memory_server.access import Principal
 from memory_server.encoder import LocalEncoder
 from memory_server.errors import Problem
 from memory_server.project_routing import PERSONAL
+
+OFFLINE = {"project": "demo", "session_id": "offline-fixture", "turn_id": "initial"}
+MEMORY = "shared-memory"
+KB = "codex-local-kb95598"
+
+
+class RoutedTurnTest(unittest.TestCase):
+    """复用隔离样本，经过钩子分发和真实事务检查最终结果。"""
+
+    def setUp(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(service, "DB", folder / "fixture.db"))
+        self.enterContext(patch.object(service, "BASE", folder))
+        self.enterContext(patch.object(service, "encoder", LocalEncoder()))
+        service.migrate()
+        self.user = Principal("writer", {"role": "writer", "projects": [MEMORY, "demo"],
+                                         "desktop_projects": True, "readonly_projects": [KB]})
+        self.payload = dict(OFFLINE, project=MEMORY, semantic_projects=[MEMORY, KB, PERSONAL],
+                            routes=[{"project": MEMORY, "summary": "Hahah 已完成数据库备份。"}])
+
+    def send(self, **changes):
+        return service.dispatch(self.user, "task_complete", dict(self.payload, **changes))
+
+    def rows(self):
+        with service.closing(service.db()) as c:
+            return {r["project"]: r for r in c.execute("SELECT * FROM memories")}
+
+    def test_mixed_readonly_is_private_and_idempotent(self):
+        routes = self.payload["routes"] + [
+            {"project": KB, "summary": "9598 知识库的接口已部署。"},
+            {"project": PERSONAL, "summary": "周末已完成旅行计划。"},
+        ]
+        result = self.send(routes=routes)
+        self.assertEqual(len(result["ids"]), 2)
+        self.assertFalse(self.send(routes=routes)["saved"])
+        rows = self.rows()
+        self.assertEqual(set(rows), {MEMORY, PERSONAL})
+        self.assertEqual(rows[MEMORY]["content"], routes[0]["summary"])
+        self.assertEqual(rows[PERSONAL]["layer"], "agent")
+        self.assertEqual(rows[PERSONAL]["content"], "\n".join(r["summary"] for r in routes[1:]))
+        with self.assertRaises(Problem) as denied:
+            self.send(project=KB)
+        self.assertEqual(denied.exception.status, 403)
+
+    def test_no_personal_write_never_promotes_readonly(self):
+        self.user = Principal("writer", {"role": "writer", "projects": [MEMORY, KB],
+                                         "readonly_projects": [KB]})
+        result = self.send(routes=self.payload["routes"] + [
+            {"project": KB, "summary": "9598 知识库的分页参数已更新。"},
+        ])
+        self.assertEqual(result["skipped"], 1)
+        self.assertEqual(set(self.rows()), {MEMORY})
+        self.assertEqual(self.rows()[MEMORY]["content"], self.payload["routes"][0]["summary"])
+
+    def test_delivery_does_not_consume_notifications(self):
+        service.dispatch(self.user, "session_start", self.payload)
+        peer = Principal("teammate", {"role": "writer", "projects": [MEMORY]})
+        event = service.dispatch(peer, "write", {"project": MEMORY, "content": "同事已提交接口调整。"})
+        self.send()
+        poll = service.dispatch(self.user, "session_poll", self.payload)
+        self.assertIn(event["memory"]["id"], [item["mid"] for item in poll["changes"]])
+
+    def test_retry_does_not_reopen_closed_session(self):
+        self.send()
+        service.dispatch(self.user, "session_end", self.payload)
+        self.assertFalse(self.send()["saved"])
+        with service.closing(service.db()) as c:
+            self.assertEqual(c.execute("SELECT closed FROM hook_session").fetchone()[0], 1)
+
+    def test_grouping_preserves_rollback_order(self):
+        config = {"projects": {str(service.BASE): MEMORY}, "routing_aliases": {MEMORY: ["Hahah"]},
+                  "route_by_content": True, "default_private_project": PERSONAL, "semantic_project_routing": True}
+        for order, expected in [(("服务已部署上线。", "Hahah 线上异常，已回滚。"), 0.5),
+                                (("Hahah 线上异常，已回滚。", "服务已部署上线。"), 0.7)]:
+            text = "\n".join(("Hahah 已完成数据库备份。", *order))
+            event = dict(OFFLINE, hook_event_name="Stop", cwd=str(service.BASE),
+                         last_assistant_message=text, turn_id=str(expected))
+            sent = []
+            memory_client.handle(event, config, lambda cfg, op, data: sent.append(data) or {"ok": True})
+            result = self.send(**sent[0])
+            with service.closing(service.db()) as c:
+                row = c.execute("SELECT content,importance FROM memories WHERE id=?", result["ids"]).fetchone()
+            with self.subTest(importance=expected):
+                self.assertEqual((row["content"], row["importance"]), (text, expected))
+
+    def test_invalid_line_permutation_cannot_drop_or_repeat_facts(self):
+        routes = self.payload["routes"] + [{"project": PERSONAL, "summary": "周末已完成旅行计划。"}]
+        for order in ([0], [0, 0], [0, 2], [False, 1], "01"):
+            with self.subTest(order=order), self.assertRaises(Problem) as error:
+                self.send(routes=routes, line_order=order)
+            self.assertEqual(error.exception.status, 400)
+        self.assertFalse(self.rows())
 
 
 class RoutingReliabilityTest(unittest.TestCase):
@@ -20,8 +113,7 @@ class RoutingReliabilityTest(unittest.TestCase):
             patch.object(service, "DB", Path(folder) / "fixture.db")
         ), patch.object(service, "encoder", LocalEncoder()):
             service.migrate()
-            payload = {"project": "demo", "session_id": "offline-fixture", "turn_id": "initial",
-                       "routes": [{"project": "demo", "summary": "已完成合成接口测试并核对预期结果。"}]}
+            payload = dict(OFFLINE, routes=[{"project": "demo", "summary": "已完成合成接口测试并核对预期结果。"}])
             initial = service.dispatch(writer,"task_complete",payload)
             project_row = service.dispatch(admin,"list",{"project":"demo"})["memories"][0]
             self.assertEqual(initial["ids"], [project_row["id"]])

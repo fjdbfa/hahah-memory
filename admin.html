@@ -2877,7 +2877,9 @@
         const data = await api("agent_permissions");
         const agent = data.agents.find(item => item.name === name);
         if (!agent) return;
-        const choices = [...new Set(["*", ...projectCards(true).map(p => p.project), ...agent.projects])];
+        // 目录暂时缺项时也保留既有只读限制，避免重新保存后恢复写权限。
+        const choices = [...new Set(["*", ...projectCards(true).map(p => p.project),
+          ...agent.projects, ...(agent.readonly_projects || [])])];
         popup("编辑授权 · " + name, `<form id="agentEditor" class="stack">
           <label>权限<select name="role">${options([["reader","只读"],["writer","可写"]],agent.role)}</select></label>
           <fieldset><legend>项目权限</legend><div class="stack">${choices.map(p =>
@@ -2895,9 +2897,12 @@
           try {
             const role = form.elements.role.value;
             const fields = new FormData(form), selected = fields.getAll("project");
+            const desktop = role === "writer" && form.elements.desktop.checked;
+            // 只读限制随有效授权生效，不能把自动项目变为永久的显式授权。
+            const readonly = fields.getAll("readonly").filter(p =>
+              selected.includes(p) || selected.includes("*") || (desktop && p.startsWith("codex-local-")));
             await api("agent_grant", {agent:name, role, projects:selected,
-              readonly_projects:fields.getAll("readonly").filter(p => selected.includes(p) || selected.includes("*")),
-              desktop_projects:role === "writer" && form.elements.desktop.checked,
+              readonly_projects:readonly, desktop_projects:desktop,
               expected:{role:agent.role, projects:agent.projects, readonly_projects:agent.readonly_projects || [],
                 desktop_projects:agent.desktop_projects}});
             await agentPermissions();

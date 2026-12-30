@@ -32,8 +32,12 @@ def scope(user, d, by_id=False):
         args.append(project)
     if not user.admin:
         if not project and "*" not in user.projects:
-            where.append("f.project IN (" + ",".join("?" for _ in range(1 + len(user.projects))) + ")")
+            visible = "f.project IN (" + ",".join("?" for _ in range(1 + len(user.projects))) + ")"
             args.extend(["", *user.projects])
+            if user.desktop_projects:
+                # 与 Principal.allowed 的大小写敏感前缀一致，仍须满足下方的作者条件。
+                visible += " OR f.project GLOB 'codex-local-*'"
+            where.append("(" + visible + ")")
         grants = []
         if not user.reader:
             grants.append("f.owner=?")
@@ -261,7 +265,15 @@ def upload(c, user, d, encoder, base):
                     if c.execute(
                         "SELECT 1 FROM file_versions WHERE file_id=? AND sha256=?", (file_id, digest)
                     ).fetchone():
-                        return {"ok": True, "duplicate": True, "file": metadata(user, current)}
+                        # 同一作者、项目、稳定来源及内容均已核实，允许确认手动共享后的重投。
+                        return {
+                            "ok": True,
+                            "duplicate": True,
+                            "source_duplicate": True,
+                            # 回执保留客户端使用的别名，file.project 仍是授权后的实际项目。
+                            "source_project": str(d.get("project") or "").strip(),
+                            "file": metadata(user, current),
+                        }
                     d = dict(d, file_id=file_id, expected_revision=current["revision"])
                 found = None
             else:
@@ -307,7 +319,7 @@ def upload(c, user, d, encoder, base):
                 [(file_id, version, i, *part) for i, part in enumerate(parts)],
             )
             file_store.put(base, digest, raw)
-            result = metadata(user, one(c, user, {"file_id": file_id}))
+            result = metadata(user, one(c, user, {"file_id": file_id, "project": project}))
         return {"ok": True, "duplicate": False, "file": result}
     finally:
         file_ingest.INGEST_LOCK.release()

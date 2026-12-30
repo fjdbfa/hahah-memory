@@ -29,7 +29,7 @@ from memory_server import (
 from memory_server.access import Principal
 from memory_server.project_routing import PERSONAL, route_turn
 from memory_server import project_spaces
-from hook_summary import MAX_LINES, MAX_RESULT, recheck_summary, summarize
+from hook_summary import MAX_LINES, MAX_RESULT, fit_summary, recheck_summary, summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
 from memory_server.errors import Problem, require
 from memory_server.http import Endpoints, MemoryHandler
@@ -168,6 +168,24 @@ def write_outcome(c, user, project, content, tags, keep_private=False):
     return mutate(c, user, "write", data, encoder)
 
 
+def writable_routes(user, targets):
+    """客户端分组只是建议。拒绝的分组只能回退作者私有，不能阻塞其他可写项目。"""
+    accepted = {}
+    private = []
+    skipped = 0
+    for project, value in targets.items():
+        if project != PERSONAL and user.writable(project):
+            accepted[project] = value
+        elif user.writable(PERSONAL):
+            private.extend(value[0].splitlines())
+        else:
+            skipped += 1
+    if private:
+        reason = targets.get(PERSONAL, (None, None, "route-personal"))[2]
+        accepted[PERSONAL] = (fit_summary(private), None, reason)
+    return accepted, skipped
+
+
 def lifecycle(c, user, op, d):
     """所有生命周期调用复用服务的项目授权，只有受信客户端上报真实会话标识。"""
     project = user.normalize_project(d.get("project"))
@@ -200,7 +218,7 @@ def lifecycle(c, user, op, d):
                 require(isinstance(route, dict), "无效的归类结果")
                 target = user.normalize_project(route.get("project"))
                 text = route.get("summary")
-                require(target and user.writable(target), "项目没有写权限", 403)
+                require(target, "缺少目标项目")
                 require(target not in targets and isinstance(text, str) and 0 < len(text) <= MAX_RESULT,
                         "无效的归类摘要")
                 remaining -= len(text) + 1
@@ -220,6 +238,7 @@ def lifecycle(c, user, op, d):
             turn = hooks.identifier(d.get("turn_id"))
             task = hooks.fingerprint(sid, "routing-plan", turn)
             plan = project_spaces.turn_plan(c, task)
+            skipped = 0
             candidates = d.get("semantic_projects")
             archived = project_spaces.archived_projects(c)
             if plan is None:
@@ -228,7 +247,9 @@ def lifecycle(c, user, op, d):
                     if project not in archived:
                         previous = project_spaces.previous_topic(c, sid, user, candidates, archived)
                     targets = route_turn(c, user, encoder, targets, candidates, archived,
-                                         hint=d.get("turn_project"), previous=previous)
+                                         hint=d.get("turn_project"), previous=previous, line_order=d.get("line_order"))
+                targets, skipped = writable_routes(user, targets)
+                require(targets or not skipped, "无可写目标和个人空间", 403)
                 inherited = any(reason == "route-followup" for _, _, reason in targets.values())
                 anchor = previous["anchored_at"] if inherited and previous else None
                 plan = project_spaces.turn_plan(c, task, targets, scope=sid, anchor=anchor)
@@ -236,7 +257,6 @@ def lifecycle(c, user, op, d):
             for target, (text, label, reason) in plan.items():
                 require(user.writable(target), "项目写权限已变更", 403)
                 target_sid = hooks.fingerprint(user.name, target, hooks.identifier(d.get("session_id")))
-                hooks.open_session(c, target_sid, user.name, target, lambda: {"ok": True}, False)
                 def write_routed(content, tags):
                     # 跨轮推断只改变归属，不把本应私有的模糊摘要提升为项目共享。
                     result = write_outcome(c, user, target, content, tags + [reason],
@@ -248,9 +268,10 @@ def lifecycle(c, user, op, d):
                             (target, user.name, label.strip()),
                         )
                     return result
-                results.append(hooks.complete(c, target_sid, turn, text, write_routed, include_general=True, selected=True))
+                results.append(hooks.complete(c, target_sid, turn, text, write_routed, include_general=True,
+                                              selected=True, routed_scope=(user.name, target)))
             project_spaces.link_outcome(c, task, plan, results)
-            return {"ok": True, "saved": any(item.get("saved") for item in results),
+            return {"ok": True, "saved": any(item.get("saved") for item in results), "skipped": skipped,
                     "ids": [item["id"] for item in results if "id" in item]}
         return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write,
                               include_general=d.get("include_general") is True)
@@ -401,10 +422,15 @@ def maintain():
     while True:
         try:
             backup()
+        except FileNotFoundError:
+            LOGGER.error("定期备份缺少文件，请检查原件和备份目录")
+        except (RuntimeError, sqlite3.Error, OSError, struct.error, Problem) as e:
+            LOGGER.error("定期备份失败 error_type=%s", type(e).__name__)
+        try:
             if encoder.ready.is_set() or encoder.load(BASE):
                 backfill()
         except (RuntimeError, sqlite3.Error, OSError, struct.error, Problem) as e:
-            LOGGER.error("定期维护失败 error_type=%s", type(e).__name__)
+            LOGGER.error("向量索引补建失败 error_type=%s", type(e).__name__)
         time.sleep(MAINTENANCE_SECONDS)
 
 

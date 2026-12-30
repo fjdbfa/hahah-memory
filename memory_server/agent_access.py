@@ -9,9 +9,11 @@ from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .access import Principal
 from .errors import require
 
 LOCK = threading.Lock()
+PROJECT_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 
 def audit(base, user, name, action, **details):
@@ -99,7 +101,7 @@ def manage(base, user, op, data):
         require(roles[name]["role"] != "admin" and role in ("reader", "writer"), "管理员权限不可通过此处更改")
         projects = data.get("projects")
         require(isinstance(projects, list) and len(projects) <= 256, "项目列表无效")
-        require(all(isinstance(p, str) and (p == "*" or re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}", p))
+        require(all(isinstance(p, str) and (p == "*" or PROJECT_ID.fullmatch(p))
                     for p in projects), "项目标识无效")
         expected = data.get("expected")
         old = roles[name]
@@ -109,10 +111,12 @@ def manage(base, user, op, data):
         require(expected == current, "授权已变更，请重新打开后再保存", 409)
         desktop = data.get("desktop_projects") is True
         require(not desktop or role == "writer", "仅可写账号支持自动项目权限")
+        # 按本次提交后的权限校验只读例外，复用显式、通配和桌面项目的访问规则。
+        proposed = Principal(name, {"role": role, "projects": projects, "desktop_projects": desktop})
         readonly = data.get("readonly_projects", [])
         require(isinstance(readonly, list) and len(readonly) <= 256
-                and all(isinstance(p, str) and (p in projects or "*" in projects and re.fullmatch(
-                    r"[a-z0-9][a-z0-9-]{0,63}", p)) and p != "*" for p in readonly), "只读项目列表无效")
+                and all(isinstance(p, str) and PROJECT_ID.fullmatch(p) and proposed.allowed(p)
+                        for p in readonly), "只读项目列表无效")
         old.update(role=role, projects=list(dict.fromkeys(projects)), desktop_projects=desktop,
                    readonly_projects=list(dict.fromkeys(readonly)))
         save_roles(path, roles)
