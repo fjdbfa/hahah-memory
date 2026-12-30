@@ -690,6 +690,17 @@
         border-radius: var(--radius-sm);
         white-space: pre-wrap;
       }
+      dialog.reading { width: min(var(--login-max), 94vw); }
+      .reading .stack { min-width: 0; }
+      #docBody { overflow: auto; height: 58dvh; min-width: 0; border: var(--border) solid var(--line); border-radius: var(--radius-control); }
+      #docBody p { margin: var(--space-05); white-space: pre-wrap; line-height: var(--leading-reading); overflow-wrap: anywhere; }
+      #docBody table { border-collapse: collapse; width: 100%; }
+      #docBody :is(th,td) { padding: var(--space-03); border: var(--border) solid var(--line); white-space: pre; text-align: start; }
+      #docBody thead { position: sticky; top: 0; background: var(--panel); }
+      .docFrame { position: relative; margin: auto; }
+      .docFrame img { position: absolute; top: 50%; left: 50%; max-width: none; }
+      #viewerTools select { max-width: 100%; }
+      #viewerTools:empty { display: none; }
       .file-image-preview {
         display: grid;
         justify-items: start;
@@ -3321,6 +3332,138 @@
           if (epoch === detailEpoch && preview.isConnected) status.textContent = "无法读取原图，可尝试下载原件。";
         }
       }
+      // 文档仅展示服务端返回的静态数据，保持正文和历史版本入口独立。
+      async function showDocument(f) {
+        const type = fileImageType(f.filename);
+        const pdf = /\.pdf$/i.test(f.filename);
+        const picture = type || pdf;
+        const defaultZoom = 0.75;
+        popup("在线预览", `<div class="stack"><strong class="file-name">${esc(f.filename)} · v${f.version}</strong>
+          <div class="row wrap" id="viewerTools">
+            ${pdf ? '<button id="prevDoc">上一页</button><span id="docPage"></span><button id="nextDoc">下一页</button>' : ""}
+            ${picture ? '<button id="lessDoc" aria-label="缩小">−</button><button id="fitDoc" title="恢复默认视图">75%</button><button id="moreDoc" aria-label="放大">＋</button><button id="rotateDoc">旋转</button>' : ""}
+          </div><small id="docStatus" role="status"></small><div id="docBody" tabindex="0"></div></div>`);
+        modal.classList.add("reading");
+        const body = $("#docBody"), status = $("#docStatus"), tools = $("#viewerTools");
+        let page = 1, total = 1, zoom = defaultZoom, angle = 0, img, serial = 0;
+        const observer = new ResizeObserver(layout);
+        observer.observe(body);
+        modal.addEventListener("close", () => {
+          observer.disconnect();
+          serial++;
+          modal.classList.remove("reading");
+          body.replaceChildren();
+        }, {once:true});
+        function layout() {
+          if (!img?.naturalWidth || !body.isConnected) return;
+          const ratio = img.naturalHeight / img.naturalWidth;
+          const width = body.clientWidth * zoom;
+          const odd = angle % 180;
+          const h = odd ? width / ratio : width * ratio;
+          const frame = img.parentElement;
+          frame.style.width = width + "px";
+          frame.style.height = h + "px";
+          img.style.width = (odd ? h : width) + "px";
+          img.style.transform = "translate(-50%,-50%) rotate(" + angle + "deg)";
+          $("#fitDoc").textContent = Math.round(zoom * 100) + "%";
+          $("#lessDoc").disabled = zoom <= 0.5;
+          $("#moreDoc").disabled = zoom >= 3;
+        }
+        if (picture) {
+          $("#lessDoc").onclick = () => { zoom -= 0.25; layout(); };
+          $("#moreDoc").onclick = () => { zoom += 0.25; layout(); };
+          $("#fitDoc").onclick = () => { zoom = defaultZoom; angle = 0; layout(); };
+          $("#rotateDoc").onclick = () => { angle = (angle + 90) % 360; layout(); };
+        }
+        function column(n) {
+          let name = "";
+          while (n > 0) {
+            name = String.fromCharCode(65 + (n-1)%26) + name;
+            n = Math.floor((n-1)/26);
+          }
+          return name;
+        }
+        function workbook(sheets) {
+          const select = document.createElement("select");
+          select.setAttribute("aria-label","切换工作表");
+          sheets.forEach((s,i) => select.add(new Option(s.name,i)));
+          const previous = document.createElement("button"), next = document.createElement("button");
+          previous.textContent = "上一组";
+          next.textContent = "下一组";
+          tools.replaceChildren(select,previous,next);
+          let start = 0;
+          const trail = [];
+          function draw() {
+            const rows = sheets[select.selectedIndex]?.rows || [];
+            const part = rows.slice(start,start+100);
+            const cols = [...new Set(part.flatMap(r=>r[1].map(c=>c[0])))].sort((a,b)=>a-b);
+            // 稀疏表按实际列标保留位置，避免生成大量空单元格。
+            const shown = cols.length > 150 ? part.slice(0,1) : part;
+            const keys = shown === part ? cols : shown[0][1].map(c=>c[0]);
+            previous.disabled = !start;
+            next.disabled = start + shown.length >= rows.length;
+            next.onclick = () => { trail.push(start); start += shown.length; draw(); };
+            status.textContent = rows.length ? "非空行 " + (start+1) + "–" + (start+shown.length) + " / " + rows.length + " · 按原始行列号显示已存值" : "空工作表";
+            body.innerHTML = !rows.length ? "" : "<table><thead><tr><th>行</th>" + keys.map(k=>"<th>"+column(k)+"</th>").join("")+"</tr></thead><tbody>"+shown.map(([n,cells])=>{
+              const values = new Map(cells);
+              return "<tr><th>"+n+"</th>"+keys.map(k=>"<td>"+esc(values.get(k)??"")+"</td>").join("")+"</tr>";
+            }).join("")+"</tbody></table>";
+            body.scrollTo(0,0);
+          }
+          previous.onclick = () => { start = trail.pop() ?? 0; draw(); };
+          select.onchange = () => { trail.length = 0; start = 0; draw(); };
+          draw();
+        }
+        async function read(target) {
+          const token = ++serial;
+          status.textContent = "正在读取第 " + target + " 页…";
+          tools.querySelectorAll("button").forEach(b=>b.disabled=true);
+          try {
+            const params = {file_id:f.file_id,version:f.version,limit:1,...(type ? {include_preview:1} : {document_preview:1,preview_page:target})};
+            const result = await api("file_read?" + new URLSearchParams(params));
+            if (token !== serial || !body.isConnected) return;
+            if (result.file.revision !== f.revision) throw Error("文件已更新，请重新打开");
+            const doc = result.document;
+            if (picture) {
+              const image = new Image();
+              image.alt = f.filename;
+              image.src = "data:"+(type || "image/jpeg")+";base64,"+(type ? result.content_base64 : doc.jpeg);
+              await image.decode();
+              if (token !== serial || !body.isConnected) return;
+              img = image;
+              const frame = document.createElement("div");
+              frame.className = "docFrame";
+              frame.append(img);
+              body.replaceChildren(frame);
+              page = target;
+              total = doc?.pages || 1;
+              status.textContent = "点击百分比恢复视图";
+              body.scrollTo(0,0);
+            } else if (doc.sheets) workbook(doc.sheets);
+            else {
+              status.textContent = "正文阅读 · 仅显示提取的段落";
+              body.innerHTML = doc.paragraphs.map(t=>"<p>"+esc(t)+"</p>").join("");
+            }
+          } catch (err) {
+            status.textContent = "预览失败，请重新打开或下载原件。";
+          } finally {
+            if (token === serial && body.isConnected && picture) {
+              tools.querySelectorAll("button").forEach(b=>b.disabled=!img);
+              if (pdf) {
+                $("#docPage").textContent = page+" / "+total;
+                $("#prevDoc").disabled = page <= 1;
+                $("#nextDoc").disabled = page >= total;
+              }
+              layout();
+            }
+          }
+        }
+        if (pdf) {
+          $("#prevDoc").onclick = () => read(page-1);
+          $("#nextDoc").onclick = () => read(page+1);
+        }
+        await read(1);
+      }
       function fileOverview(f) {
         const share = f.layer === "project";
         const action =
@@ -3393,6 +3536,7 @@
             head +
             `<div class="tabs" role="group" aria-label="文件视图">${tabs}</div>
             <div class="pad" id="inspect"><h2 class="file-name">${esc(f.filename)}</h2>
+            ${(f.can_manage && /\.(pdf|docx?|xlsx?)$/i.test(f.filename)) || (f.can_preview && fileImageType(f.filename)) ? btn("fileViewDoc", "在线预览", "eye") : ""}
             ${
               section === 0
                 ? fileOverview(f)
@@ -3485,6 +3629,7 @@
         if (!openedFile) return notify("请先刷新文件详情");
         const f = openedFile;
         const ref = { file_id: f.file_id, expected_revision: f.revision };
+        if (a === "fileViewDoc") return showDocument(f);
         if (a === "fileTab")
           return openFile(
             active,

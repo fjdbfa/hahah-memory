@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="#files">文件记忆</a> ·
+  <a href="#file-preview">在线预览</a> ·
   <a href="#deploy">部署</a> ·
   <a href="docs/windows.md">Windows 本机部署</a> ·
   <a href="#hooks">自动记忆</a> ·
@@ -174,9 +175,28 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 
 ![文件记忆的搜索、共享范围、版本记录与来源详情，使用合成样本](docs/images/files.png)
 
+<a name="file-preview"></a>
+
+### 文件在线预览
+
+打开管理页的 **文件记忆**，选中文件，点击文件名下方的 **在线预览**。要核对旧版，先在「版本记录」中选中对应版本，再点击「在线预览」。弹窗顶部会显示文件名和版本号，按 `Esc` 可关闭。
+
+| 格式 | 查看方式 |
+| --- | --- |
+| PDF | 按原版式逐页显示，用「上一页」「下一页」翻页。需要复制文字时切换到「正文」 |
+| 图片（PNG、JPEG、WebP、BMP） | 在「概览」直接查看原图，打开预览后可缩放和旋转。「正文」显示 OCR 识别文字 |
+| Word（DOC、DOCX） | 按段落阅读提取的文字，复杂排版和嵌入对象请下载原件查看 |
+| Excel（XLS、XLSX） | 用下拉框切换工作表，按原行号和列标查看非空数据。用「上一组」「下一组」翻看更多行。只显示已保存的值，不重新计算公式 |
+
+**PDF 和图片每次打开时默认占预览区宽度的 75%。** 点击「−」「＋」可在 50% 到 300% 之间调整，每次增减 25 个百分点。「旋转」每次顺时针旋转 90°。点击当前百分比可恢复到 **75%** 并取消旋转。
+
+文档由 Hahah 服务本地解析，无需将原件发送给第三方。PDF、Word 和 Excel 预览要求管理员身份或作者本人具有对应写权限。将文件共享到项目后，其他成员可以阅读已共享的提取正文，但不会获得文档原版预览、历史版本或原件下载权限。
+
+如果看不到预览按钮，先核对文件格式和账号权限。升级已有部署时，请一并更新 `admin.html`、`memory_server/files.py` 和 `memory_server/file_worker.py`，重启记忆服务后刷新管理页。Windows 本机部署请使用[完整版](docs/windows.md)安装文件解析依赖。
+
 ### 图片原图预览
 
-打开「文件记忆」，点选 PNG、JPEG、WebP 或 BMP 图片。在「概览」查看原图，在「正文」查看 OCR 识别文字。
+如需让项目成员也能预览当前版本的原图，请单独开启图片预览权限。
 
 1. 选择已归属项目的图片，在「概览」点「共享到项目」。
 2. 如需开放当前版本的原图，勾选「允许有项目权限的 Agent 预览原图」，再确认共享。该选项默认关闭。
@@ -213,6 +233,8 @@ payload = {
 | `memory_file_read` | GET /memory/file_read | 指定 `file_id`，以 `offset=position` 定位正文。作者和管理员可选 `version`、`include_original=true` 获取历史或原件。项目成员读取共享原图时同时传 `project` 和 `include_preview=true` |
 | `memory_file_update` | POST /memory/file_update | 传 `file_id`、`expected_revision` 和 `layer`，用 `project` 开启共享或 `agent` 收回。共享图片时可传 `share_preview: true` 开放当前版本原图，默认关闭 |
 | `memory_file_delete` | POST /memory/file_delete | 传 `file_id` 和 `expected_revision`，永久移除所有版本、正文与索引，最后一个引用删除后清理原件 |
+
+管理页通过 `GET /memory/file_read` 预览文档。传入 `file_id` 和 `document_preview=1`，可选 `version`。PDF 用 `preview_page` 指定页码（从 1 开始），响应的 `document` 中包含总页数 `pages` 和该页的 Base64 图片 `jpeg`。Word 和 Excel 分别返回 `document.paragraphs` 和 `document.sheets`。图片仍使用 `include_preview=1`。
 
 - **自动版本**　没有稳定来源标识时，当前文件按作者、项目和内容去重。同名不覆盖。指定 `file_id` 与 `expected_revision` 可上传新版，修订冲突返回 409。新版默认重新设为私有，`source_id` 和 `file_id` 不能同时提交。
 - **授权范围**　默认仅作者和管理员可见。指定授权项目并显式选择项目共享后，成员查询时也需提供该项目。成员默认可查看当前版本的提取内容和摘要；图片可按上述设置额外开放当前版本的原图预览。成员无法调用原件下载接口、访问历史或改写。命中敏感规则或个人隐私信号时强制私有。自动判断可能漏检，共享前仍需注意内容。

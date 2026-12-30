@@ -100,7 +100,7 @@ def strings(root):
     return "".join(t.text or "" for t in nodes(root, "t"))
 
 
-def office(source, ext):
+def office(source, ext, grid=False):
     """只读指定 OOXML 部件，工作表按关系 ID 定位，绝不按成员名称解压到磁盘。"""
     from defusedxml.ElementTree import fromstring
 
@@ -151,16 +151,30 @@ def office(source, ext):
                 path = posixpath.normpath(posixpath.join("xl", rels[relation(sheet)])).lstrip("/")
                 if not re.fullmatch(r"xl/worksheets/[^/]+\.xml", path):
                     raise ValueError
+                if grid:
+                    yield name, 0, []
                 for i, row in enumerate(nodes(xml(path), "row"), 1):
                     values = []
-                    for cell in row.findall("{*}c"):
+                    for ordinal, cell in enumerate(row.findall("{*}c"), 1):
                         v = cell.findtext("{*}v", "")
                         kind = cell.get("t")
                         value = (
                             shared[int(v)] if kind == "s" else strings(cell) if kind == "inlineStr" else v
                         )
-                        if value:
+                        if grid:
+                            # 使用原始列标，避免空单元格导致后续金额错列。
+                            ref = re.fullmatch(r"([A-Z]{1,3})[0-9]+", cell.get("r", ""))
+                            col = 0
+                            if ref:
+                                for letter in ref[1]:
+                                    col = col * 26 + ord(letter) - 64
+                            if value:
+                                values.append([col or ordinal, value])
+                        elif value:
                             values.append(value)
+                    if grid:
+                        yield name, int(row.get("r", i)), values
+                        continue
                     yield f"{name} · 第 {int(row.get('r', i))} 行", " | ".join(values)
 
 
@@ -257,8 +271,65 @@ def extract(data, ext):
                     yield f"第 {n} 个文本块", value
 
 
+def preview(raw, ext, number):
+    """仅返回静态页面或结构化文字，不运行文件中的链接、宏、公式。"""
+    if ext == "pdf":
+        import base64
+        import pypdfium2 as pdfium
+
+        doc = pdfium.PdfDocument(io.BytesIO(raw))
+        if not 1 <= number <= len(doc) <= MAX_PAGES:
+            raise ValueError
+        page = doc[number - 1]
+        stream = io.BytesIO()
+        page.render(scale=min(4, 2200 / max(page.get_size()))).to_pil().convert("RGB").save(
+            stream, "JPEG", quality=91
+        )
+        return {"pages": len(doc), "jpeg": base64.b64encode(stream.getvalue()).decode("ascii")}
+    if ext in ("doc", "docx"):
+        paragraphs = []
+        size = 0
+        for _, line in extract(raw, ext):
+            if line.strip():
+                size += len(line)
+                if size > MAX_TEXT or len(paragraphs) >= 12000:
+                    raise OverflowError
+                paragraphs.append(line)
+        return {"paragraphs": paragraphs}
+    sheets = []
+    size = count = 0
+    rows = office(io.BytesIO(raw), "xlsx", True) if ext == "xlsx" else xls_grid(raw)
+    for name, index, cells in rows:
+        if index == 0:
+            if len(sheets) >= 256:
+                raise OverflowError
+            sheets.append({"name": name, "rows": []})
+        elif cells:
+            count += len(cells)
+            size += sum(len(value) for _, value in cells)
+            if count > 60000 or size > MAX_TEXT:
+                raise OverflowError
+            sheets[-1]["rows"].append([index, cells])
+    return {"sheets": sheets}
+
+
+def xls_grid(raw):
+    """旧版工作簿只读取已保存的值，保留工作表名、行号和列号。"""
+    import xlrd
+
+    book = xlrd.open_workbook(file_contents=raw, on_demand=True)
+    for sheet in book.sheets():
+        yield sheet.name, 0, []
+        for n in range(sheet.nrows):
+            yield sheet.name, n + 1, [[i + 1, str(v)] for i, v in enumerate(sheet.row_values(n)) if v != ""]
+
+
 def main():
     limits()
+    if sys.argv[1].startswith("preview:"):
+        _, ext, number = sys.argv[1].split(":")
+        print(json.dumps(preview(sys.stdin.buffer.read(), ext, int(number)), ensure_ascii=True))
+        return
     sections = []
     size = 0
     for where, value in extract(sys.stdin.buffer.read(), sys.argv[1]):

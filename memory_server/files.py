@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import json
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -11,6 +12,7 @@ from . import file_ingest, file_store
 from .errors import Problem, require
 from .storage import insert_row
 
+PREVIEW_SLOTS = threading.BoundedSemaphore(2)
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".bmp"})
 
 CURRENT = """files f JOIN file_versions v ON v.file_id=f.file_id AND v.version=f.latest"""
@@ -141,6 +143,29 @@ def search(c, user, d, encoder, query_vectors=None):
 
 
 def read(c, user, d, base):
+    """预览不持有原件锁进行耗时渲染。渲染前后复核身份和版本。"""
+    if d.get("document_preview") != "1":
+        return _read(c, user, d, base)
+    number = int(d.get("preview_page", 1))
+    require(1 <= number <= 120, "页码超出范围")
+    with file_store.OBJECTS_LOCK:
+        result = _read(c, user, dict(d, include_original=False, include_preview=False), base)
+        meta = result["file"]
+        require(meta["can_manage"], "仅作者和管理员可预览文档", 403)
+        ext = Path(meta["filename"]).suffix.lower().lstrip(".")
+        require(ext in ("pdf", "doc", "docx", "xls", "xlsx"), "暂不支持此文档")
+        raw = file_store.original(base, meta["sha256"])
+    require(PREVIEW_SLOTS.acquire(blocking=False), "预览繁忙，请稍后重试", 429)
+    try:
+        result["document"] = file_ingest.parse(raw, f"preview:{ext}:{number}")
+    finally:
+        PREVIEW_SLOTS.release()
+    current = one(c, user, d)
+    require(can_manage(user, current) and current["revision"] == meta["revision"], "文件已变化，请重新打开", 409)
+    return result
+
+
+def _read(c, user, d, base):
     """历史版本仅作者和管理员可读，共享图片可单独开放当前版本预览。"""
     with file_store.OBJECTS_LOCK:
         current = one(c, user, d)
