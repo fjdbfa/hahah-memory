@@ -12,6 +12,13 @@ from dataclasses import dataclass
 
 from memory_server.assessment import HIGH_IMPORTANCE, KEEP_TAGS, assess
 
+try:
+    from math import sumprod
+except ImportError:
+    def sumprod(left, right):
+        """Windows 的 Python 3.11 没有 math.sumprod，保留严格维度检查与精确累加。"""
+        return math.fsum(x * y for x, y in zip(left, right, strict=True))
+
 # 整理任务和历史调用方使用的公开入口，自动评估实现在独立的纯规则模块中。
 __all__ = [
     "DAY",
@@ -24,6 +31,7 @@ __all__ = [
     "normalize_tags",
     "plan",
     "ranking_factor",
+    "sumprod",
     "tags_for",
 ]
 
@@ -132,7 +140,7 @@ def score(row: dict, now: int, project_time: int) -> float:
         min(1, row["readers"] / FULL_READER_COUNT),
         completeness,
     )
-    value = math.sumprod(WEIGHTS, dimensions)
+    value = sumprod(WEIGHTS, dimensions)
     # 完整普通记忆的固定分已有 22.5 分。对总分施加衰减，避免活跃项目长期托高旧记录。
     if last + GRACE < now and row["layer"] != "session" and not protected(row):
         half_life = IMPORTANT_HALF_LIFE if row["importance"] >= 0.7 else ORDINARY_HALF_LIFE

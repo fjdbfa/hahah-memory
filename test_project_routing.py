@@ -89,6 +89,32 @@ class ProjectRoutingTest(unittest.TestCase):
         self.offline = Mock()
         self.offline.embed.side_effect = AssertionError("已确定的内容不应调用向量推理")
 
+    def test_previous_topic_needs_continuity_and_permission(self):
+        """模拟相似与不相似向量，历史主题不可覆盖有主次的本轮结论或私人事项。"""
+        prior = {"project": MEMORY, "content": "文件记忆支持 PDF 预览，已上线并验证通过。"}
+        delivery = "PDF 预览已升级上线，回归测试通过。"
+        model = Mock()
+
+        def decide(*texts, allowed=ALLOWED, hint=None):
+            return classify_lines(model, [(t, PERSONAL) for t in texts], allowed,
+                                  same_turn=True, previous=prior, hint=hint)
+
+        with patch.object(routing, "unit", side_effect=lambda point: point):
+            model.embed.return_value = [(1, 0), (1, 0)]
+            self.assertEqual(decide(delivery), [(MEMORY, "route-followup")])
+            self.assertEqual(decide(delivery, "周末已完成个人预算整理。"),
+                             [(MEMORY, "route-followup"), (PERSONAL, "route-personal")])
+            self.assertEqual(decide(delivery, allowed={KB})[0][0], PERSONAL)
+            self.assertEqual(decide(delivery, hint=KB)[0][0], KB)
+            self.assertEqual(decide("9598 知识库的 PDF 预览已升级上线。")[0][0], KB)
+            self.assertEqual(decide("请保密，PDF 预览已升级上线。")[0][0], PERSONAL)
+            self.assertEqual(decide("另一个项目的 PDF 预览已升级上线。")[0][0], PERSONAL)
+            self.assertEqual(decide("已上线并验证通过。")[0][0], PERSONAL)
+            model.embed.return_value = [(1, 0), (0, 1)]
+            self.assertEqual(decide(delivery)[0][0], PERSONAL)
+            model.embed.side_effect = RuntimeError("模型离线")
+            self.assertEqual(decide(delivery)[0][0], PERSONAL)
+
     def test_names_and_incidental_mentions(self):
         for project, texts in NAME_CASES.items():
             for text in texts:

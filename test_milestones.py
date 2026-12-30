@@ -65,6 +65,49 @@ CONTRASTS = (
 
 
 class MilestoneTest(unittest.TestCase):
+    def test_upgrade_and_verified_push(self):
+        """覆盖整轮交付、后续缩放设置及远端核验，避免只匹配孤立的发布动词。"""
+        for text in (
+            "✅ 文档中心在线预览已升级上线。\n从附件详情打开预览。\n"
+            "原件继续沿用原始权限。\n已完成文档和图片的线上验证。",
+            "已上线并验证通过。演示文档预览默认缩放为 80%，可一键恢复。",
+            "✅ 已同步到 GitHub，远端提交核验通过。\n演示文档增加了缩放和旋转。\n"
+            "浏览器兼容测试均通过。",
+            "账单系统已完成升级并上线。",
+            "已将改动推送至 GitHub。\n远程 main 与本地提交一致。",
+            "GitLab 推送成功，远端提交已核验。",
+        ):
+            for semantic in ("", "milestone"):
+                with self.subTest(text=text, semantic=semantic):
+                    result = assess(text, ["auto-task"], "project", semantic)
+                    self.assertEqual(result["importance"], 0.70)
+                    self.assertIn("里程碑", result["importance_reason"])
+
+    def test_upgrade_and_push_incomplete_or_reverted(self):
+        """章节引用、未完成发布、无核验或已撤回的推送均不能作为交付依据。"""
+        for text in (
+            "计划明天升级上线。",
+            "在线预览已升级上线。出现异常后已回滚。",
+            "文档里写着“已升级上线”。",
+            "已升级上线流程说明。",
+            "已同步到 GitHub，回归测试通过。",
+            "已同步到 GitHub，远端权限校验通过。",
+            "新功能已升级上线，随后紧急回滚。",
+            "今天远端提交核验通过。",
+            "已同步到 GitHub，远端提交核验未通过。",
+            "尚未推送至 GitHub，远端提交核验通过。",
+            "请同步到 GitHub，远端核验通过后再发布。",
+            "已推送到 GitHub，远端与本地提交不一致。",
+            "已推送到 GitHub。远端提交核验失败。",
+            "已推送到 GitHub。整理了运维文档。远端提交核验通过。",
+            "已同步到 GitHub，远端核验通过。随后已撤销推送。",
+            "本地目录同步成功，远端提交核验通过。",
+            "“已同步到 GitHub，远端核验通过。”",
+        ):
+            for semantic in ("", "milestone"):
+                with self.subTest(text=text, semantic=semantic):
+                    self.assertEqual(assess(text, ["auto-task"], "project", semantic)["importance"], 0.50)
+
     def test_completed_without_model(self):
         for text in DELIVERED:
             with self.subTest(text=text):

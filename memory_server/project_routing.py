@@ -7,7 +7,7 @@ from functools import lru_cache
 from hook_summary import RESULT, semantic_candidate_line, short_outcome
 from memory_semantics import unit
 
-from .assessment import PERSONAL_PREFERENCE, private_intent
+from .assessment import PERSONAL_PREFERENCE, SENSITIVE_VALUE, private_intent
 from .turn_details import DELIVERY_EXAMPLES, is_delivery_detail, independent_context
 
 PERSONAL = "codex-local-personal"
@@ -330,22 +330,78 @@ def turn_topics(encoder, lines, texts, named, allowed, hint=None):
     return topics, contextual.union(details)
 
 
-def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False, hint=None):
+# 去掉通用交付用语后比较主题。两轮都说“已通过测试”不能证明是同一个功能。
+_GENERIC = re.compile(
+    r"上线|升级|发布|推送|提交|部署|同步|已完成|完成|已通过|已更新|更新|验证|通过|校验|核验|"
+    r"回归|测试|成功|已修复|修复|已调整|调整|检查|远端|本地|线上|本次|本轮|默认|支持|"
+    r"项目|服务|功能|配置|代码|仓库|版本|github|gitlab|origin|main"
+)
+_CONTINUATION = re.compile(r"继续|沿用|上轮|上一轮|上次|刚才|本次改动|这次改动|已调整|已改为|已优化")
+
+
+def topic_terms(text):
+    """中文取相邻双字，英文取完整词，忽略数字与标点以免版本号造成误命中。"""
+    words = re.findall(r"[a-z][a-z0-9_-]{2,}|[\u4e00-\u9fff]{2,}", _GENERIC.sub(" ", text))
+    terms = set()
+    for word in words:
+        if word.isascii():
+            terms.add(word)
+        else:
+            terms.update(word[i:i + 2] for i in range(len(word) - 1))
+    return terms
+
+
+def followup_lines(encoder, texts, named, index, previous):
+    """只有有交付或延续信号、内容相近的技术行可以借用上一轮。模型离线时保守放弃。"""
+    if any(index[0].search(t) or OTHER_WORK.search(t) or UNKNOWN_OWNER.search(t)
+           or ILLUSTRATION.search(t) or any(pattern.search(t) for pattern in DOMAIN_HINTS.values())
+           for t in texts):
+        return set()
+    eligible = [i for i, t in enumerate(texts) if named[i] is None and not independent_context(t)
+                and not SENSITIVE_VALUE.search(t)]
+    details = {i for i in eligible if is_delivery_detail(texts[i])}
+    if not details and not any(_CONTINUATION.search(texts[i]) for i in eligible):
+        return set()
+    prior = normalize_name(previous["content"])
+    terms = topic_terms(prior)
+    linked = [i for i in eligible if topic_terms(texts[i]) & terms]
+    if not linked:
+        return set()
+    try:
+        vectors = encoder.embed([prior, *(texts[i] for i in linked)])
+        if len(vectors) != len(linked) + 1:
+            return set()
+        reference = unit(vectors[0])
+        related = {i for i, vector in zip(linked, vectors[1:], strict=True)
+                   if similarity(unit(vector), [reference]) >= 0.65}
+    except (ValueError, RuntimeError, OSError):
+        return set()
+    return related | details if related else set()
+
+
+def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False, hint=None, previous=None):
     """客户端仅提交已过滤的摘要。独立样本使用逐行归类，真实同轮投递共用主项目。"""
     index = name_index(extra_names or {})
     texts = [normalize_name(text) for text, _ in lines]
     named = []
-    for text, (_, previous) in zip(texts, lines, strict=True):
+    for text, (_, proposed) in zip(texts, lines, strict=True):
         if same_turn and (
-            (previous != PERSONAL and previous not in allowed)
+            (proposed != PERSONAL and proposed not in allowed)
             or private_intent(text) or PERSONAL_PREFERENCE.search(text) or PERSONAL_CONTEXT.search(text)
         ):
             named.append(PERSONAL)
         else:
-            named.append(named_topic(text, previous, allowed, index))
+            named.append(named_topic(text, proposed, allowed, index))
 
+    inherited = set()
     if same_turn:
         topics, contextual = turn_topics(encoder, lines, texts, named, allowed, hint)
+        # 显式点名、同轮强线索、独立主题优先，既有项目判断不被历史覆盖。
+        if (previous and not hint and previous["project"] in allowed
+                and previous["project"] != PERSONAL and all(topic == PERSONAL for topic in topics)):
+            inherited = followup_lines(encoder, texts, named, index, previous)
+            for i in inherited:
+                topics[i] = previous["project"]
     else:
         pending = [line for line, topic in zip(lines, named, strict=True) if topic is None]
         inferred = (project for project, _ in vector_decisions(encoder, pending, allowed))
@@ -356,6 +412,8 @@ def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False
     for i, project in enumerate(topics):
         if project == PERSONAL:
             reason = "route-personal"
+        elif i in inherited:
+            reason = "route-followup"
         elif named[i] is not None:
             reason = "route-name"
         elif i in contextual:
@@ -413,7 +471,7 @@ def select_outcomes(encoder, pieces):
     return [piece for i, piece in enumerate(pieces) if i not in rejected]
 
 
-def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None):
+def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, previous=None):
     """对单轮已过滤摘要生成分组计划。每个空间只保留一组，交由原有事务机制去重并写入。"""
     allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
     pieces = [
@@ -422,11 +480,12 @@ def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None):
     ]
     pieces = select_outcomes(encoder, pieces)
     names = project_names(c, user.name, allowed, targets)
-    decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True, hint=hint)
+    decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True, hint=hint, previous=previous)
     groups = {}
     reasons = {}
     # 客户端可能打乱分组顺序。归类依据按固定优先级合并，避免同一轮出现不同标签。
-    priority = {"route-personal": 0, "route-vector": 1, "route-name": 2, "route-turn": 3, "route-archived": 4}
+    priority = {"route-personal": 0, "route-vector": 1, "route-name": 2, "route-turn": 3,
+                "route-followup": 4, "route-archived": 5}
     for (line, proposed), (destination, reason) in zip(pieces, decisions, strict=True):
         if proposed in archived or destination in archived:
             destination, reason = PERSONAL, "route-archived"

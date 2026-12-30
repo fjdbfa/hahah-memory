@@ -216,17 +216,25 @@ def lifecycle(c, user, op, d):
             plan = project_spaces.turn_plan(c, task)
             candidates = d.get("semantic_projects")
             archived = project_spaces.archived_projects(c)
-            if plan is None and user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
-                targets = route_turn(c, user, encoder, targets, candidates, archived, hint=d.get("turn_project"))
             if plan is None:
-                plan = project_spaces.turn_plan(c, task, targets)
+                previous = None
+                if user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
+                    if project not in archived:
+                        previous = project_spaces.previous_topic(c, sid, user, candidates, archived)
+                    targets = route_turn(c, user, encoder, targets, candidates, archived,
+                                         hint=d.get("turn_project"), previous=previous)
+                inherited = any(reason == "route-followup" for _, _, reason in targets.values())
+                anchor = previous["anchored_at"] if inherited and previous else None
+                plan = project_spaces.turn_plan(c, task, targets, scope=sid, anchor=anchor)
             results = []
             for target, (text, label, reason) in plan.items():
                 require(user.writable(target), "项目写权限已变更", 403)
                 target_sid = hooks.fingerprint(user.name, target, hooks.identifier(d.get("session_id")))
                 hooks.open_session(c, target_sid, user.name, target, lambda: {"ok": True}, False)
                 def write_routed(content, tags):
-                    result = write_outcome(c, user, target, content, tags + [reason], keep_private=target != project)
+                    # 跨轮推断只改变归属，不把本应私有的模糊摘要提升为项目共享。
+                    result = write_outcome(c, user, target, content, tags + [reason],
+                                           keep_private=target != project or reason == "route-followup")
                     if label and result["memory"]["project"] == target:
                         c.execute(
                             "INSERT INTO desktop_project_names VALUES (?,?,?) "
@@ -235,6 +243,7 @@ def lifecycle(c, user, op, d):
                         )
                     return result
                 results.append(hooks.complete(c, target_sid, turn, text, write_routed, include_general=True, selected=True))
+            project_spaces.link_outcome(c, task, plan, results)
             return {"ok": True, "saved": any(item.get("saved") for item in results),
                     "ids": [item["id"] for item in results if "id" in item]}
         return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write,

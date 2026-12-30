@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import memory_service as service
+from memory_policy import VECTOR
 from memory_server.access import Principal
 from memory_server.encoder import LocalEncoder
 from memory_server.errors import Problem
@@ -110,6 +111,36 @@ class RoutingReliabilityTest(unittest.TestCase):
             self.assertEqual(scoped[kb]["layer"], "agent")
             self.assertEqual(scoped[PERSONAL]["layer"], "agent")
             self.assertIn("旅行", scoped[PERSONAL]["content"])
+
+            # 同一隔离会话跨夜继续修改同一功能。只替换相似度输入，真实执行分组、索引和幂等事务。
+            def report(turn, summary):
+                return dict(routed, turn_id=turn, routes=[{"project": PERSONAL, "summary": summary}])
+
+            source = report("preview", "Hahah 文件记忆的 PDF 预览已升级上线。")
+            first = service.dispatch(desktop, "task_complete", source)
+            with service.closing(service.db()) as c, c:
+                c.execute("UPDATE routed_turn_context SET anchored_at=unixepoch()-63503 WHERE mid=?",
+                          (first["ids"][0],))
+            zoom = report("zoom", "PDF 预览已升级上线，缩放已改为 75%。")
+            synthetic = VECTOR.pack(1.0, *([0.0] * 511))
+            with patch.object(service.encoder, "embed", side_effect=lambda batch: [synthetic] * len(batch)):
+                outcome = service.dispatch(desktop, "task_complete", zoom)
+                self.assertEqual(len(outcome["ids"]), 1)
+                self.assertFalse(service.dispatch(desktop, "task_complete", source)["saved"])
+                self.assertFalse(service.dispatch(desktop, "task_complete", zoom)["saved"])
+                with service.closing(service.db()) as c, c:
+                    row = c.execute("SELECT * FROM memories WHERE id=?", outcome["ids"]).fetchone()
+                    self.assertEqual((row["project"], row["importance"], row["layer"]), (project, 0.70, "agent"))
+                    self.assertIn("route-followup", row["tags"])
+                    anchor = c.execute("SELECT anchored_at FROM routed_turn_context WHERE mid=?",
+                                       outcome["ids"]).fetchone()
+                    self.assertLessEqual(anchor[0], c.execute("SELECT unixepoch()-63503").fetchone()[0])
+                    c.execute("UPDATE routed_turn_context SET anchored_at=unixepoch()-86401")
+                late = report("expired", "PDF 预览已升级上线，回归测试通过。")
+                expired = service.dispatch(desktop, "task_complete", late)
+                with service.closing(service.db()) as c:
+                    row = c.execute("SELECT project,layer FROM memories WHERE id=?", expired["ids"]).fetchone()
+                    self.assertEqual(tuple(row), (PERSONAL, "agent"))
 
             # 表格不写入请求，只给出候选标识。重试时更换提示也不能改变已保存的目标。
             hinted = dict(routed, turn_id="table-topic", turn_project=project, routes=[

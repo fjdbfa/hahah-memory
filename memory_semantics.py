@@ -8,7 +8,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 
-from memory_policy import VECTOR
+from memory_policy import VECTOR, sumprod
 
 # 每类覆盖不同表达方式。日常记录和失效规则作为对照，避免按主题相近就判为重要。
 EXAMPLES = {
@@ -48,6 +48,9 @@ EXAMPLES = {
     ),
     "milestone": (
         "已完成上线部署，测试记录同步完毕。",
+        "本轮升级已经在正式环境生效，用户可以用上新版了。",
+        "生产环境已启用升级后的功能，线上验证符合预期。",
+        "改动已推送至代码仓库，远程主分支与本地提交核对一致。",
         "本次发版已经结束，线上服务健康检查正常，回归全部通过。",
         "已完成系统备份、生产环境切换和发布后的验证。",
         "所有生产流量都已切到新版，新集群开始对外提供服务。",
@@ -59,6 +62,7 @@ EXAMPLES = {
     ),
     "routine": (
         "今天完成了接口测试，结果正常。",
+        "代码仅在本地提交，尚未核验远端分支。",
         "完成了发布准备，计划明天部署到正式环境。",
         "The production deployment failed and the system was restored from a backup.",
         "已经修复列表翻页的问题并同步了代码。",
@@ -120,7 +124,7 @@ class SemanticMatcher:
         query = unit(packed)
         scores = {}
         for name, examples in self._groups[auto].items():
-            top, second = sorted((math.sumprod(query, v) for v in examples), reverse=True)[:2]
+            top, second = sorted((sumprod(query, v) for v in examples), reverse=True)[:2]
             scores[name] = 0.75 * top + 0.25 * second
         # 新类不能挤掉原有的私有或决策判断。先独立检查原类别，再让里程碑参与比较。
         milestone = scores.pop("milestone")

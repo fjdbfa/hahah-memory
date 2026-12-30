@@ -18,9 +18,12 @@ _UNCONFIRMED = re.compile(
     r"|\b(?:not|never|planned|pending|failed|failure|staging|sandbox|example|if|before|will|would|should|could)\b",
     re.IGNORECASE,
 )
-_REVERTED = re.compile(r"已(?:经)?(?:被)?(?:回滚|撤回|回退)|回滚至|回退到|\brolled back\b", re.IGNORECASE)
+_REVERTED = re.compile(
+    r"已(?:经)?(?:被)?(?:回滚|撤回|回退|撤销推送)|回滚至|回退到|(?:随后|最终|紧急|被迫)(?:回滚|回退)|\brolled back\b",
+    re.IGNORECASE,
+)
 # 完成动作与发布对象必须在同一个短句中。限制间隔，避免把前句的测试结果套到后续计划上。
-_ACTION = r"(?:部署|上线|发布|发版|迁移|交付)"
+_ACTION = r"(?:部署|(?:升级(?:并|后)?|更新并)?上线|发布|发版|迁移|交付)"
 _RESULT = re.compile(
     rf"(?:已(?:经)?|现已|成功|正式)(?:顺利|成功|正式)?{_ACTION}"
     rf"|(?:完成了?|做完了?)[^，,。；;\n]{{0,32}}?{_ACTION}"
@@ -34,12 +37,30 @@ _RESULT = re.compile(
 _NON_DELIVERY = re.compile(
     r"文档|说明|公告|脚本|指南|手册|工具|按钮|页面|接口|模块|功能|方案|配置|清单|教程|报告|记录|流程|测试|检查|审批|申请|包|率"
 )
+# 同步操作与远端核验分别取证。单纯备份、拉取代码和通过本地测试不能说明远端已有本次改动。
+_REPO = r"(?:GitHub|GitLab|远端仓库|远程仓库|代码仓库|origin(?:/[\w.-]+)?)"
+_PUSHED = re.compile(
+    rf"(?:已(?:经)?|成功|完成)(?:将[^，,。；;\n]{{1,20}})?(?:成功)?(?:同步|推送|提交)(?:了)?(?:到|至)\s*{_REPO}"
+    rf"|{_REPO}\s*(?:仓库)?(?:同步|推送)(?:已)?(?:成功|完成)",
+    re.IGNORECASE,
+)
+_REMOTE_CHECK = re.compile(
+    r"(?:远端|远程|GitHub|GitLab|origin)[^，,。；;\n]{0,24}?"
+    r"(?:(?:核对|确认|核验|校验|验证)(?:已)?(?:通过|成功)|(?:已|已经)(?:核对|核验|验证|确认|校验)"
+    r"|(?:与|和)[^，,。；;\n]{0,16}(?:相同|一致))",
+    re.IGNORECASE,
+)
+_REPO_UNCERTAIN = re.compile(
+    r"未核|未校|未验|不一致|未确认|未推送|未同步|未提交|未匹配|不匹配|有误|尚待|待核|待验|待校|待推送"
+    r"|(?:权限|登录|凭据|密钥|网络|连接|签名|证书)(?:的)?(?:核验|验证|校验)"
+    r"|(?:下次|准备|待|需|请|要|将|再|可|会|应|等|未|不)(?:先|再)?(?:同步|推送|提交)"
+)
 # 意译只靠成功信号不够。还要有交付场景和本地向量支持，避免把日常测试进展升级。
 _CONTEXT = re.compile(
     r"生产|线上|正式环境|流量|新版本|新版|新库|新集群|切流|验收|客户|交付|\bproduction\b", re.IGNORECASE
 )
 _OUTCOME = re.compile(
-    r"现由|全量切换|收官|正式启用|签收|切至|切到|切换完毕|生效|对外提供服务|承接|迁入|接管|跑在|投入使用"
+    r"现由|全量切换|收官|正式启用|已启用|签收|切至|切到|切换完毕|生效|对外提供服务|承接|迁入|接管|跑在|投入使用"
     r"|\b(?:live|completed|successfully)\b",
     re.IGNORECASE,
 )
@@ -48,12 +69,26 @@ _OUTCOME = re.compile(
 def milestone_reason(content: str, semantic: str) -> str:
     """明确交付在模型不可用时也生效。后续明确回滚撤销前面的成功判断。"""
     reason = ""
+    pushed = False
+    verified = False
     for sentence in _SENTENCES.split(_QUOTED.sub(" ", content)):
+        if not sentence.strip():
+            continue
         if _REVERTED.search(sentence):
             reason = ""
+            pushed = verified = False
             continue
         if _UNCONFIRMED.search(sentence):
+            pushed = False
             continue
+        # 支持“已推送到 GitHub。远程提交与本地一致。”核验最多关联前一条有效陈述。
+        submitted = bool(_PUSHED.search(sentence))
+        if not _REPO_UNCERTAIN.search(sentence):
+            if (pushed or submitted) and _REMOTE_CHECK.search(sentence):
+                verified = True
+            pushed = submitted
+        else:
+            pushed = False
         match = _RESULT.search(sentence)
         if match:
             if _NON_DELIVERY.match(sentence, match.end()):
@@ -66,4 +101,4 @@ def milestone_reason(content: str, semantic: str) -> str:
                 reason = "项目里程碑：部署或上线完成"
         elif semantic == "milestone" and _CONTEXT.search(sentence) and _OUTCOME.search(sentence):
             reason = reason or "语义判断：项目已交付或完成生产切换"
-    return reason
+    return reason or ("项目里程碑：代码已同步且远端核验通过" if verified else "")
