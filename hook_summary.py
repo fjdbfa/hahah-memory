@@ -7,6 +7,10 @@ import unicodedata
 MAX_RESULT = 1200
 MAX_INPUT = 16384
 MAX_LINES = 16
+WHOLE_TURN_PRIVATE = re.compile(
+    r"^(?:以上|上述|以下|本轮|整轮)(?:的)?(?:所有|全部)?(?:内容|结果|信息|记录)?[，, ]*"
+    r"(?:请勿共享|不要共享|不能共享|禁止共享|仅自己可见|保密)[。！.!]?$"
+)
 SENSITIVE = re.compile(
     r"密[钥码]|口令|令牌|凭[据证]|私钥|连接串|访问码|验证码|授权码|签名链接|身份证|手机号|"
     r"password|passwd|secret|api[_ -]?key|private.key|bearer|cookie|authorization|"
@@ -297,6 +301,13 @@ def _source_lines(message, for_routing):
                     or not _TABLE_SUBJECT.fullmatch(headers[0])
                     or not all(_TABLE_FIELD.fullmatch(cell) for cell in headers[1:])):
                 continue
+            if for_routing:
+                for row in lines[i + 2:table_end]:
+                    values = _cells(row)
+                    if (len(values) == len(headers) and not row.startswith(("    ", "\t"))
+                            and not row.lstrip().startswith(">") and not sensitive_line(row)
+                            and re.search(r"主项目|主线|归属", row)):
+                        yield row
             yield from _table_facts(headers, lines[i + 2:table_end])
         elif for_routing:
             yield raw
@@ -423,7 +434,7 @@ def turn_scores(lines):
 
 def checked_lines(message):
     """先排除敏感值、代码、链接和无结论标题。此处不按技术关键词或摘要配额截断。"""
-    for line in dict.fromkeys(filtered_lines(message)):
+    for line in filtered_lines(message):
         if len(line) > MAX_RESULT or _HEADING.fullmatch(line) or line.endswith(("：", ":")):
             continue
         if _LABEL.search(line) and not re.search(r"已|成功|失败|通过|[，,：:]|(?:以上|上述|以下|这些)(?:均|都)?(?:为|是|来自)", line):
@@ -461,25 +472,31 @@ def _fact_line(line):
 def fit_summary(lines, scores=None, *, compact_checks=True):
     """共用整句预算。优先保留技术结论和对照数据，同级按模型分数选择，最终恢复原始行序。"""
     scores = scores or {}
-    candidates = list(dict.fromkeys(_compact_checks(lines) if compact_checks else lines))
+    candidates = []
+    for line in _compact_checks(lines) if compact_checks else lines:
+        if not candidates or candidates[-1] != line:
+            candidates.append(line)
 
     def priority(line):
         if _TEMPORARY.search(line) and not re.search(r"误判|误过滤|遗漏|丢失|挤掉|占用了", line):
             return (0, 0)
+        if WHOLE_TURN_PRIVATE.fullmatch(line):
+            return (3, 0)
         if _fact_line(line) or _TECH_RESULT.search(line):
             return (2, scores.get(line, 0))
         return (1, scores.get(line, 0))
 
     selected = set()
     remaining = MAX_RESULT
-    for line in sorted(candidates, key=priority, reverse=True):
+    for index in sorted(range(len(candidates)), key=lambda i: priority(candidates[i]), reverse=True):
+        line = candidates[index]
         cost = len(line) + bool(selected)
         if line and cost <= remaining:
-            selected.add(line)
+            selected.add(index)
             remaining -= cost
         if len(selected) == MAX_LINES:
             break
-    return "\n".join(line for line in candidates if line in selected)
+    return "\n".join(candidates[i] for i in sorted(selected))
 
 
 def summarize(message: str, include_general: bool = False) -> str:
@@ -505,7 +522,8 @@ def summarize(message: str, include_general: bool = False) -> str:
             len(line) >= 25 or re.search(r"[^，,；;。]{3,}[，,；;][^，,；;。]{3,}", line)
         )
         substantive = include_general and (usage or policy or _SHORT_CHANGE.search(line) or statement)
-        if _fact_line(line) or RESULT.search(line) or technical or substantive or compact or semantic:
+        if (WHOLE_TURN_PRIVATE.fullmatch(line) or _fact_line(line) or RESULT.search(line)
+                or technical or substantive or compact or semantic):
             clean.append(line)
     # 开启内容归类时，客户端预算内保留独立事实，最终项目分组再调用 fit_summary 压缩。
     return fit_summary(clean, scores, compact_checks=not include_general)

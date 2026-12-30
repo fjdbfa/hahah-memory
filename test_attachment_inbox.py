@@ -2,6 +2,7 @@
 import base64
 import json
 import os
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -28,7 +29,9 @@ class DesktopFiles(unittest.TestCase):
         self.path = self.folder / "新文件.txt"
         self.path.write_bytes(b"first synthetic sample")
         self.scope = {"inbox": str(self.folder), "files": [], "clipboard": True}
-        self.config = {"capture_attachments":True, "attachment_scopes":{"demo":self.scope}}
+        self.enterContext(patch.dict(os.environ, TEST_ATTACHMENTS="offline-example-author"))
+        self.config = {"capture_attachments":True, "attachment_scopes":{"demo":self.scope},
+                       "key_env":"TEST_ATTACHMENTS"}
         self.event = {"turn_id":"sample-turn", "hook_event_name":"UserPromptSubmit", "prompt":header(self.path)}
 
     def test_file_and_private_metadata(self):
@@ -120,7 +123,7 @@ class DesktopFiles(unittest.TestCase):
         path.write_bytes(b"%PDF-demo")
         (self.root/"client.local.json").write_text(json.dumps(config),encoding="utf8")
         with patch.object(inbox,"BASE",self.root), patch.object(inbox.sys,"stdin") as stream, patch.object(inbox.ctypes.windll.user32,"MessageBoxW") as dialog, patch.object(inbox,"schedule") as enqueue:
-            stream.buffer.read.return_value = json.dumps(["sample-turn","demo",path.name,str(path),inbox.binding(config)]).encode()
+            stream.buffer.read.return_value = json.dumps(["sample-turn","demo",path.name,str(path),inbox.binding(config),inbox.author_hash(config)]).encode()
             dialog.return_value = 7
             inbox.confirm_one()
             enqueue.assert_not_called()

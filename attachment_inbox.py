@@ -125,7 +125,8 @@ def ask_once(event, config, project, name, raw):
             or any(part.startswith(".") for part in path.parts[1:])
             or any(not ch.isprintable() for ch in raw)):
         return
-    mark = digest(event["turn_id"] + os.path.normcase(raw))
+    author = author_hash(config)
+    mark = digest(event["turn_id"] + os.path.normcase(raw) + author)
     directory = BASE / "pending-files"
     marker = directory / (mark + ".asked")
     try:
@@ -136,23 +137,28 @@ def ask_once(event, config, project, name, raw):
                              cwd=BASE, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL, creationflags=subprocess.CREATE_NO_WINDOW)
     with child.stdin:
-        child.stdin.write(json.dumps([event["turn_id"], project, name, raw, binding(config)]).encode())
+        child.stdin.write(json.dumps([event["turn_id"], project, name, raw, binding(config), author]).encode())
 
 
 def confirm_one():
     """仅授权窗口中显示的路径一次，不持久扩展白名单。"""
-    turn, project, name, raw, target = json.loads(sys.stdin.buffer.read(16384))
+    sys.path.insert(0, str(BASE))
+    request = json.loads(sys.stdin.buffer.read(16384))
+    if len(request) != 6:
+        return
+    turn, project, name, raw, target, author = request
     message = "将以下附件上传至 Hahah 文件记忆？仅作者和管理员可见。\n\n" + raw
     if ctypes.windll.user32.MessageBoxW(None, message, "Hahah · 确认本轮附件", 0x10000 | 0x100 | 0x24) != 6:
         return
     config = json.loads((BASE / "client.local.json").read_text("utf-8-sig"))
-    if target != binding(config) or not config.get("confirm_attachment_paths"):
+    if (target != binding(config) or not config.get("confirm_attachment_paths")
+            or author != author_hash(config)):
         return
     data = authorized_bytes(name, raw, {"inbox": str(BASE / ".no-inbox"), "files": [raw]})
     if data:
         schedule({"turn_id": turn, "memory_attachments": [
             {"filename": name, "content_base64": base64.b64encode(data).decode("ascii")}
-        ]}, config, project)
+        ]}, config, project, expected_author=author)
 
 
 def collect(event, config, project):
@@ -223,7 +229,14 @@ def binding(config):
     )], sort_keys=True))
 
 
-def schedule(event, config, project):
+def author_hash(config):
+    """将本次授权使用的凭据指纹封在任务内。"""
+    from memory_client import credential
+
+    return digest(credential(config["key_env"]))
+
+
+def schedule(event, config, project, *, expected_author=None):
     """对相同轮次和来源去重。先保存有界快照，长耗时解析放到独立子进程。"""
     if sys.platform != "win32" or not event.get("turn_id") or not config.get("capture_attachments"):
         return
@@ -234,14 +247,17 @@ def schedule(event, config, project):
     for receipt in directory.glob("*.asked"):
         if time.time() - receipt.stat().st_mtime > 86400:
             receipt.unlink(missing_ok=True)
+    author = author_hash(config)
+    if expected_author is not None and author != expected_author:
+        return
     for item in collect(event, config, project):
-        marker = digest(event["turn_id"] + item["source_id"])
+        marker = digest(event["turn_id"] + item["source_id"] + author)
         target = directory / (marker + ".job")
         if target.exists() or target.with_suffix(".done").exists():
             continue
         if len(list(directory.glob("*.job"))) >= 16:
             raise OSError("attachment queue full")
-        sealed = protect(json.dumps({"target": binding(config), "item": item}).encode())
+        sealed = protect(json.dumps({"target": binding(config), "author": author, "item": item}).encode())
         with tempfile.NamedTemporaryFile(dir=directory, delete=False) as f:
             f.write(sealed)
         try:
@@ -328,12 +344,25 @@ def drain():
                 stalled.add(path)
                 continue
             config = json.loads((BASE / "client.local.json").read_text("utf-8-sig"))
-            if task["target"] != binding(config) or not config.get("capture_attachments"):
-                stalled.add(path)
-                continue
             item = task["item"]
-            if item["source_id"] in stalled or not deliver(item, lambda data: memory_client.request(config, "file_upload", data)):
-                stalled.update((item["source_id"], path))
+            author = task.get("author")
+            if not author:
+                path.replace(path.with_suffix(".failed"))
+                continue
+            if not config.get("capture_attachments") or task["target"] != binding(config):
+                stalled.update((path, (author, item["source_id"])))
+                continue
+            try:
+                changed_author = author_hash(config) != author
+            except (OSError, ValueError, KeyError):
+                return
+            if changed_author:
+                path.replace(path.with_suffix(".failed"))
+                continue
+            source = (author, item["source_id"])
+            if source in stalled or not deliver(item, lambda data: memory_client.request(
+                    config, "file_upload", data, expected_key_hash=author)):
+                stalled.update((source, path))
                 continue
             path.with_suffix(".done").touch()
             path.unlink()

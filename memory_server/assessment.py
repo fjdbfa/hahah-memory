@@ -110,7 +110,10 @@ def _importance(content: str, labels: set[str], semantic: str, sensitive: bool) 
         weight, basis = 0.90, "长期保留标记或明确约束"
     elif labels & PREFERENCE_TAGS or PERSONAL_PREFERENCE.search(effective):
         weight, basis = HIGH_IMPORTANCE, "个人偏好"
-    elif DECISION.search(effective) or labels & DECISION_TAGS:
+    elif labels & DECISION_TAGS or any(
+        DECISION.search(active_parts(sentence)) and not UNSETTLED.search(sentence)
+        for sentence in re.split(r"[。！？；;\n]+", content)
+    ):
         weight, basis = HIGH_IMPORTANCE, "项目决策、规范或重要标记"
     elif semantic == "preference" and effective.strip() and not UNSETTLED.search(content) and not sensitive:
         weight, basis = HIGH_IMPORTANCE, "语义判断：稳定的个人偏好"

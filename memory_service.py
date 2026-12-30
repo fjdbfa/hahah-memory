@@ -29,7 +29,7 @@ from memory_server import (
 from memory_server.access import Principal
 from memory_server.project_routing import PERSONAL, route_turn
 from memory_server import project_spaces
-from hook_summary import MAX_LINES, MAX_RESULT, fit_summary, recheck_summary, summarize
+from hook_summary import MAX_LINES, MAX_RESULT, WHOLE_TURN_PRIVATE, fit_summary, recheck_summary, summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
 from memory_server.errors import Problem, require
 from memory_server.http import Endpoints, MemoryHandler
@@ -186,6 +186,72 @@ def writable_routes(user, targets):
     return accepted, skipped
 
 
+def desktop_label(user, project, label):
+    """只接受受信桌面作者提供的项目显示名称。"""
+    if (user.desktop_projects and re.fullmatch(r"codex-local-[a-f0-9]{24}", project)
+            and isinstance(label, str) and 1 <= len(label.strip()) <= 80
+            and not any(unicodedata.category(char).startswith("C") for char in label)):
+        return label.strip()
+    return None
+
+
+def deliver_routes(c, user, project, session, turn, task, plan, skipped, archived):
+    """先确认已提交组，再根据当前权限处理剩余任务并合并个人回退。"""
+    receipts = dict(c.execute("SELECT target,mid FROM routed_turn_receipts WHERE task=?", (task,)))
+    groups = {}
+    results = []
+    turn_key = hooks.fingerprint(turn)
+    for target, (text, label, reason) in plan.items():
+        target_sid = hooks.fingerprint(user.name, target, session)
+        mid = receipts.get(target)
+        if mid is None:
+            # V5.4.14 的待投递计划可能已在部分目标提交，但没有分组回执表。
+            old = c.execute("SELECT mid FROM hook_task WHERE sid=? AND turn=?", (target_sid, turn_key)).fetchone()
+            mid = old[0] if old else None
+        if mid is not None:
+            results.append({"id": mid})
+            continue
+        destination = target
+        if not user.writable(target) or target in archived:
+            destination = PERSONAL
+            label = None
+            reason = "route-archived" if target in archived else "route-personal"
+        if not user.writable(destination):
+            skipped += 1
+            continue
+        groups.setdefault(destination, []).append((target, text, label, reason))
+
+    for destination, items in groups.items():
+        target_sid = hooks.fingerprint(user.name, destination, session)
+        # 如果原个人组已成功，迟来的回退组使用独立轮次键，保留原始提交。
+        key = turn
+        if destination == PERSONAL and all(item[0] != PERSONAL for item in items):
+            key = hooks.fingerprint(turn, "personal-fallback", *(item[0] for item in items))
+        summary = fit_summary(line for _, text, _, _ in items for line in text.splitlines())
+        reason = items[0][3]
+        label = items[0][2]
+
+        def write_routed(content, tags):
+            result = write_outcome(c, user, destination, content, tags + [reason],
+                                   keep_private=destination != project or reason == "route-followup")
+            row = result["memory"]
+            c.executemany("INSERT OR IGNORE INTO routed_turn_receipts VALUES (?,?,?)",
+                          [(task, target, row["id"]) for target, _, _, _ in items])
+            if label and row["project"] == destination:
+                c.execute(
+                    "INSERT INTO desktop_project_names VALUES (?,?,?) "
+                    "ON CONFLICT(project,owner) DO UPDATE SET label=excluded.label",
+                    (destination, user.name, label),
+                )
+            return result
+
+        results.append(hooks.complete(c, target_sid, key, summary, write_routed, include_general=True,
+                                      selected=True, routed_scope=(user.name, destination)))
+    project_spaces.link_outcome(c, task, plan, results)
+    return {"ok": True, "saved": any(item.get("saved") for item in results), "skipped": skipped,
+            "ids": list(dict.fromkeys(item["id"] for item in results if "id" in item))}
+
+
 def lifecycle(c, user, op, d):
     """所有生命周期调用复用服务的项目授权，只有受信客户端上报真实会话标识。"""
     project = user.normalize_project(d.get("project"))
@@ -224,11 +290,7 @@ def lifecycle(c, user, op, d):
                 remaining -= len(text) + 1
                 lines_left -= len(text.splitlines())
                 require(remaining >= 0 and lines_left >= 0, "整轮摘要超过限制")
-                label = route.get("display_name")
-                if not (user.desktop_projects and re.fullmatch(r"codex-local-[a-f0-9]{24}", target)
-                        and isinstance(label, str) and 1 <= len(label.strip()) <= 80
-                        and not any(unicodedata.category(char).startswith("C") for char in label)):
-                    label = None
+                label = desktop_label(user, target, route.get("display_name"))
                 # 分组后的摘要已经过整轮筛选。二次安全检查不能再按分组后的字数筛选。
                 candidates = d.get("semantic_projects")
                 semantic = user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64
@@ -237,42 +299,38 @@ def lifecycle(c, user, op, d):
                     targets[target] = (safe, label, "route-personal" if target == PERSONAL else "route-name")
             turn = hooks.identifier(d.get("turn_id"))
             task = hooks.fingerprint(sid, "routing-plan", turn)
-            plan = project_spaces.turn_plan(c, task)
+            stored = project_spaces.turn_plan(c, task, with_skips=True)
             skipped = 0
             candidates = d.get("semantic_projects")
             archived = project_spaces.archived_projects(c)
-            if plan is None:
+            if stored is None:
                 previous = None
-                if user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
+                now = time.time_ns()
+                turn_at = d.get("turn_at")
+                if type(turn_at) is not int or not now - 86400 * 10**9 <= turn_at <= now + 60 * 10**9:
+                    turn_at = 0
+                if any(WHOLE_TURN_PRIVATE.fullmatch(line)
+                       for text, _, _ in targets.values() for line in text.splitlines()):
+                    private_lines = [line for text, _, _ in targets.values() for line in text.splitlines()]
+                    targets = {PERSONAL: (fit_summary(private_lines), None, "route-personal")}
+                elif user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
                     if project not in archived:
-                        previous = project_spaces.previous_topic(c, sid, user, candidates, archived)
+                        previous = project_spaces.previous_topic(c, sid, user, candidates, archived, turn_at)
                     targets = route_turn(c, user, encoder, targets, candidates, archived,
                                          hint=d.get("turn_project"), previous=previous, line_order=d.get("line_order"))
+                labels = d.get("project_labels")
+                if isinstance(labels, dict):
+                    targets = {target: (text, label or desktop_label(user, target, labels.get(target)), reason)
+                               for target, (text, label, reason) in targets.items()}
                 targets, skipped = writable_routes(user, targets)
                 require(targets or not skipped, "无可写目标和个人空间", 403)
                 inherited = any(reason == "route-followup" for _, _, reason in targets.values())
                 anchor = previous["anchored_at"] if inherited and previous else None
-                plan = project_spaces.turn_plan(c, task, targets, scope=sid, anchor=anchor)
-            results = []
-            for target, (text, label, reason) in plan.items():
-                require(user.writable(target), "项目写权限已变更", 403)
-                target_sid = hooks.fingerprint(user.name, target, hooks.identifier(d.get("session_id")))
-                def write_routed(content, tags):
-                    # 跨轮推断只改变归属，不把本应私有的模糊摘要提升为项目共享。
-                    result = write_outcome(c, user, target, content, tags + [reason],
-                                           keep_private=target != project or reason == "route-followup")
-                    if label and result["memory"]["project"] == target:
-                        c.execute(
-                            "INSERT INTO desktop_project_names VALUES (?,?,?) "
-                            "ON CONFLICT(project,owner) DO UPDATE SET label=excluded.label",
-                            (target, user.name, label.strip()),
-                        )
-                    return result
-                results.append(hooks.complete(c, target_sid, turn, text, write_routed, include_general=True,
-                                              selected=True, routed_scope=(user.name, target)))
-            project_spaces.link_outcome(c, task, plan, results)
-            return {"ok": True, "saved": any(item.get("saved") for item in results), "skipped": skipped,
-                    "ids": [item["id"] for item in results if "id" in item]}
+                stored = project_spaces.turn_plan(c, task, targets, scope=sid, anchor=anchor,
+                                                 skipped=skipped, turn_at=turn_at, with_skips=True)
+            plan, skipped = stored
+            return deliver_routes(c, user, project, hooks.identifier(d.get("session_id")),
+                                  turn, task, plan, skipped, archived)
         return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write,
                               include_general=d.get("include_general") is True)
     require(user.writable(project), "项目没有写权限", 403)

@@ -2,6 +2,7 @@
 
 import re
 import json
+import time
 import unicodedata
 import uuid
 
@@ -24,7 +25,14 @@ def initialize(c):
     # 仅引用已提交的摘要。按宿主已有的作者、工作空间、会话作用域隔离，不复制正文。
     c.execute("""CREATE TABLE IF NOT EXISTS routed_turn_context (
         scope TEXT PRIMARY KEY, task TEXT NOT NULL UNIQUE REFERENCES routed_turn_plans(task) ON DELETE CASCADE,
-        mid INTEGER, generation INTEGER, anchored_at INTEGER NOT NULL
+        mid INTEGER, generation INTEGER, anchored_at INTEGER NOT NULL, turn_at INTEGER NOT NULL DEFAULT 0
+    )""")
+    if "turn_at" not in {row[1] for row in c.execute("PRAGMA table_info(routed_turn_context)")}:
+        c.execute("ALTER TABLE routed_turn_context ADD COLUMN turn_at INTEGER NOT NULL DEFAULT 0")
+    c.execute("""CREATE TABLE IF NOT EXISTS routed_turn_receipts (
+        task TEXT NOT NULL REFERENCES routed_turn_plans(task) ON DELETE CASCADE,
+        target TEXT NOT NULL, mid INTEGER NOT NULL,
+        PRIMARY KEY(task,target)
     )""")
 
 
@@ -36,32 +44,40 @@ def archived_projects(c):
     return archived
 
 
-def turn_plan(c, task, proposed=None, *, scope=None, anchor=None):
+def turn_plan(c, task, proposed=None, *, scope=None, anchor=None, skipped=0, turn_at=0,
+              with_skips=False):
     """先保存分组结果，再分组提交。重试沿用同一计划，避免模型变化导致重复入库。"""
     if proposed is not None:
         with c:
             inserted = c.execute("INSERT OR IGNORE INTO routed_turn_plans(task,plan) VALUES (?,?)",
-                                 (task, json.dumps(proposed, ensure_ascii=False)))
+                                 (task, json.dumps({"targets": proposed, "skipped": skipped}, ensure_ascii=False)))
             if inserted.rowcount and scope:
                 # 新一轮先切断上一轮；只有成功提交且主题唯一时才挂接新来源。
                 # 重投旧计划不能覆盖后来的项目，继承也不延长原始主题的有效期。
-                c.execute("""INSERT INTO routed_turn_context(scope,task,anchored_at)
-                             VALUES (?,?,coalesce(?,unixepoch()))
+                c.execute("""INSERT INTO routed_turn_context(scope,task,anchored_at,turn_at)
+                             VALUES (?,?,coalesce(?,unixepoch()),?)
                              ON CONFLICT(scope) DO UPDATE SET task=excluded.task,mid=NULL,
-                                 generation=NULL,anchored_at=excluded.anchored_at""", (scope, task, anchor))
+                                 generation=NULL,anchored_at=excluded.anchored_at,turn_at=excluded.turn_at
+                             WHERE routed_turn_context.turn_at <= excluded.turn_at""",
+                          (scope, task, anchor, turn_at or time.time_ns()))
             c.execute("DELETE FROM routed_turn_plans WHERE created_at < unixepoch()-604800")
     row = c.execute("SELECT plan FROM routed_turn_plans WHERE task=?", (task,)).fetchone()
-    return json.loads(row[0]) if row else None
+    if not row:
+        return None
+    value = json.loads(row[0])
+    # 旧版本只持久化目标分组。
+    targets, count = (value["targets"], value["skipped"]) if isinstance(value.get("skipped"), int) else (value, 0)
+    return (targets, count) if with_skips else targets
 
 
-def previous_topic(c, scope, user, candidates, archived):
+def previous_topic(c, scope, user, candidates, archived, turn_at=0):
     """仅允许最近一轮有效项目成果作为线索，撤权、冷藏、移动或修订后立即失效。"""
     row = c.execute(
         f"""SELECT m.project,m.content,t.anchored_at FROM routed_turn_context t
             JOIN memories m ON m.id=t.mid AND m.generation=t.generation
             WHERE t.scope=? AND m.agent=? AND m.layer IN ('agent','project')
               AND t.anchored_at BETWEEN unixepoch()-86400 AND unixepoch()
-              AND {ACTIVE} AND {jobs.VISIBLE}""", (scope, user.name)
+              AND (?=0 OR t.turn_at<?) AND {ACTIVE} AND {jobs.VISIBLE}""", (scope, user.name, turn_at, turn_at)
     ).fetchone()
     if (row and row["project"] != PERSONAL and row["project"] in candidates
             and row["project"] not in archived and user.writable(row["project"])):

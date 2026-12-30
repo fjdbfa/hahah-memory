@@ -10,7 +10,7 @@ import uuid
 from contextlib import closing
 from pathlib import Path
 
-from .errors import require
+from .errors import Problem, require
 
 OBJECTS_LOCK = threading.RLock()
 
@@ -70,12 +70,16 @@ def original(base, digest):
     return raw
 
 
-def put(base, digest, raw):
+def put(base, digest, raw, *, repair=False):
     """原子落盘后才允许提交数据库，内容相同的逻辑文件共享不可变原件。"""
     path = path_for(base, digest)
     if path.exists():
-        original(base, digest)
-        return
+        try:
+            original(base, digest)
+            return
+        except Problem as error:
+            if not repair or error.status != 503 or hashlib.sha256(raw).hexdigest() != digest:
+                raise
     with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".pending", delete=False) as f:
         tmp = Path(f.name)
         try:
@@ -102,7 +106,7 @@ def collect(c, base, hashes=None):
 
 
 def backup_objects(base, snapshot, final):
-    """给每日数据库快照配套保存原件。使用同盘硬链接，跨盘时复制。"""
+    """复制并校验本次快照引用的原件，发布后与在线原件互相独立。"""
     import sqlite3
 
     target = final.with_suffix(".objects")
@@ -121,10 +125,11 @@ def backup_objects(base, snapshot, final):
     try:
         for digest in hashes:
             src = path_for(base, digest)
-            try:
-                os.link(src, pending / digest)
-            except OSError:
-                shutil.copyfile(src, pending / digest)
+            out = pending / digest
+            shutil.copyfile(src, out)
+            with out.open("rb") as stream:
+                require(hashlib.file_digest(stream, "sha256").hexdigest() == digest,
+                        "快照原件校验失败", 503)
         os.replace(pending, target)
     finally:
         if pending.exists():

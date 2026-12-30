@@ -281,7 +281,8 @@ def stats(c, user, projects, encoder, started_at):
     if projects:
         rows = c.execute(
             f"""SELECT project,count(*) c,count(distinct agent) agents,sum(access_count) acc,max(updated_at) last_at,
-                 (SELECT label FROM desktop_project_names n WHERE n.project=m.project AND n.owner='codex') AS label
+                 (SELECT label FROM desktop_project_names n WHERE n.project=m.project
+                   ORDER BY (n.owner='codex') DESC, n.owner LIMIT 1) AS label
                  FROM memories m WHERE {cond} AND project<>'' GROUP BY project ORDER BY last_at DESC""",
             args,
         )

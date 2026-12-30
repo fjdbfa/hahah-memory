@@ -97,7 +97,7 @@ def project_names(c, owner, allowed, targets):
     marks = ",".join("?" for _ in allowed)
     rows = c.execute(
         f"""SELECT project,label FROM desktop_project_names WHERE owner=? AND project IN ({marks})
-            UNION SELECT project,label FROM managed_project_spaces WHERE archived=0 AND project IN ({marks})""",
+            UNION SELECT project,label FROM managed_project_spaces WHERE project IN ({marks})""",
         [owner, *allowed, *allowed],
     )
     for project, label in rows:
@@ -390,19 +390,23 @@ def followup_lines(encoder, texts, named, index, previous):
     return related | details if related else set()
 
 
-def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False, hint=None, previous=None):
+def classify_lines(encoder, lines, allowed, extra_names=None, *, same_turn=False, hint=None, previous=None,
+                   blocked=()):
     """客户端仅提交已过滤的摘要。独立样本使用逐行归类，真实同轮投递共用主项目。"""
     index = name_index(extra_names or {})
     texts = [normalize_name(text) for text, _ in lines]
     named = []
+    recognizable = allowed | set(blocked)
     for text, (_, proposed) in zip(texts, lines, strict=True):
         if same_turn and (
-            (proposed != PERSONAL and proposed not in allowed)
-            or private_intent(text) or PERSONAL_PREFERENCE.search(text) or PERSONAL_CONTEXT.search(text)
+            private_intent(text) or PERSONAL_PREFERENCE.search(text) or PERSONAL_CONTEXT.search(text)
         ):
             named.append(PERSONAL)
         else:
-            named.append(named_topic(text, proposed, allowed, index))
+            choice = named_topic(text, proposed, recognizable, index)
+            if same_turn and proposed in blocked and choice is None:
+                choice = proposed
+            named.append(choice)
 
     inherited = set()
     if same_turn:
@@ -496,15 +500,18 @@ def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, pr
                 and sorted(line_order) == list(range(len(pieces))), "摘要行序无效")
         pieces = [piece for _, piece in sorted(zip(line_order, pieces, strict=True))]
     pieces = select_outcomes(encoder, pieces)
-    names = project_names(c, user.name, allowed, targets)
-    decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True, hint=hint, previous=previous)
+    known = {p for p in candidates if isinstance(p, str)} | set(targets)
+    blocked = {p for p in known if p in archived or not user.writable(p)}
+    names = project_names(c, user.name, allowed | blocked, targets)
+    decisions = classify_lines(encoder, pieces, allowed, names, same_turn=True, hint=hint,
+                               previous=previous, blocked=blocked)
     groups = {}
     reasons = {}
     # 客户端可能打乱分组顺序。归类依据按固定优先级合并，避免同一轮出现不同标签。
     priority = {"route-personal": 0, "route-vector": 1, "route-name": 2, "route-turn": 3,
                 "route-followup": 4, "route-archived": 5}
     for (line, proposed), (destination, reason) in zip(pieces, decisions, strict=True):
-        if not user.writable(proposed):
+        if not user.writable(proposed) or not user.writable(destination):
             destination, reason = PERSONAL, "route-personal"
         elif proposed in archived or destination in archived:
             destination, reason = PERSONAL, "route-archived"

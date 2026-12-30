@@ -74,7 +74,7 @@ def kick():
                          stderr=subprocess.DEVNULL, close_fds=True, creationflags=subprocess.CREATE_NO_WINDOW)
 
 
-def drain_jobs(directory, config, send, *, attempted=None):
+def drain_jobs(directory, config, send, *, attempted=None, load_config=None):
     """本次唤醒期间补扫新任务，每个轮次最多发送三次，失败留待后续唤醒。"""
     if attempted is None:
         attempted = set()
@@ -88,7 +88,10 @@ def drain_jobs(directory, config, send, *, attempted=None):
         for job in sorted(pending, key=lambda path: path.stat().st_mtime_ns):
             attempted.add(job)
             if job.resolve() == job and len(job.stem) == 64:
-                drain_one(job, config, send)
+                current = load_config() if load_config else config
+                if current.get("queue_summaries") is False:
+                    return
+                drain_one(job, current, send)
 
 
 def drain_one(job, config, send):
@@ -122,7 +125,10 @@ def drain_one(job, config, send):
 def main():
     import msvcrt
     directory = queue_path()
-    config = json.loads((BASE / "client.local.json").read_text("utf-8-sig"))
+    def load_config():
+        return json.loads((BASE / "client.local.json").read_text("utf-8-sig"))
+
+    config = load_config()
     if config.get("queue_summaries") is not True:
         return
     attempted = set()
@@ -132,9 +138,10 @@ def main():
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError:
                 return
-            drain_jobs(directory, config, memory_client.request, attempted=attempted)
+            drain_jobs(directory, config, memory_client.request, attempted=attempted, load_config=load_config)
         # 先释放锁再复查。此前抢锁失败者留下的任务由本进程接手，此后新进程能自行抢锁。
-        if not any(job not in attempted for job in directory.glob("*.job")):
+        if load_config().get("queue_summaries") is not True or not any(
+                job not in attempted for job in directory.glob("*.job")):
             return
 
 

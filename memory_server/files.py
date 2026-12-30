@@ -265,7 +265,8 @@ def upload(c, user, d, encoder, base):
                     if c.execute(
                         "SELECT 1 FROM file_versions WHERE file_id=? AND sha256=?", (file_id, digest)
                     ).fetchone():
-                        # 同一作者、项目、稳定来源及内容均已核实，允许确认手动共享后的重投。
+                        # 重传的字节已通过哈希校验，先修复缺失原件再确认重复。
+                        file_store.put(base, digest, raw, repair=True)
                         return {
                             "ok": True,
                             "duplicate": True,
@@ -279,6 +280,7 @@ def upload(c, user, d, encoder, base):
             else:
                 found = duplicate(c, owner, project, digest, file_id)
             if found:
+                file_store.put(base, digest, raw, repair=True)
                 return {"ok": True, "duplicate": True, "file": metadata(user, found)}
         fields, parts = file_ingest.analyze(encoder, name, raw, ext)
         layer = "agent" if fields["blocked"] else requested

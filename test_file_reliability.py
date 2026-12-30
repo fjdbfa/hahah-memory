@@ -85,21 +85,22 @@ class FileReliabilityTests(unittest.TestCase):
         second = dict(first, **upload("plan.md", "海岸线保护方案修订"))
         original = self.submit(first)["file"]
         self.share(self.writer, original)
-        config = {"capture_attachments": True}
+        self.enterContext(patch.dict(os.environ, TEST_ATTACHMENTS="offline-example-author"))
+        config = {"capture_attachments": True, "key_env": "TEST_ATTACHMENTS"}
         (self.base / "client.local.json").write_text(json.dumps(config), encoding="utf8")
         queue = self.base / "pending-files"
         queue.mkdir()
         timestamp = time.time() - 10
         for index, item in enumerate((first, second)):
             job = queue / (inbox.digest(str(index)) + ".job")
-            task = {"target": inbox.binding(config), "item": item}
+            task = {"target": inbox.binding(config), "author": inbox.author_hash(config), "item": item}
             job.write_bytes(inbox.protect(json.dumps(task).encode()))
             os.utime(job, (timestamp + index, timestamp + index))
         with (
             patch.object(inbox, "BASE", self.base),
             patch.object(sys, "path", sys.path.copy()),
             patch.object(inbox.time, "sleep"),
-            patch("memory_client.request", side_effect=lambda config, op, item: self.submit(item)) as send,
+            patch("memory_client.request", side_effect=lambda config, op, item, **kwargs: self.submit(item)) as send,
         ):
             inbox.drain()
         self.assertEqual([call.args[2] for call in send.call_args_list], [first, second])

@@ -71,6 +71,8 @@ def milestone_reason(content: str, semantic: str) -> str:
     reason = ""
     pushed = False
     verified = False
+    # 表格的预期列只描述目标，里程碑使用实际结果列。
+    content = re.sub(r"[，,]\s*预期(?:结果|状态)\s+[^，,\n]*[，,](?=\s*实际(?:结果|状态)\s)", "，", content)
     for sentence in _SENTENCES.split(_QUOTED.sub(" ", content)):
         if not sentence.strip():
             continue

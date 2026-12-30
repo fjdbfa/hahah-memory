@@ -174,7 +174,7 @@ def complete(c, sid, turn, text, write, include_general=False, *, selected=False
             "INSERT INTO hook_task(sid,turn,mid,generation) VALUES(?,?,?,?)",
             (sid, turn, m["id"], m["generation"]),
         )
-        c.execute("UPDATE hook_session SET touched=unixepoch(),dirty=1,closed=0 WHERE sid=?", (sid,))
+        c.execute("UPDATE hook_session SET touched=unixepoch(),dirty=1 WHERE sid=? AND closed=0", (sid,))
         return {"ok": True, "saved": not result.get("duplicate", False), "id": m["id"]}
 
 

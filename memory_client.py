@@ -8,6 +8,7 @@ import json
 import os
 import re
 import sys
+import time
 import unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -304,15 +305,23 @@ def handle(data: dict, config: dict, post=request) -> dict:
                 {"project": target, "summary": text, "display_name": display_names.get(target)}
                 for target, text in groups.items()
             ]
-            payload = dict(body, turn_id=turn, routes=routes)
+            payload = dict(body, turn_id=turn, turn_at=time.time_ns(), routes=routes)
             if config.get("semantic_project_routing") is True:
-                payload["semantic_projects"] = sorted(set(projects.values()))[:64]
+                hint = turn_project(data.get("last_assistant_message"), projects, aliases, fallback)
+                # 明确匹配的项目和当前空间优先于其他候选。
+                priority = [target for target in (hint, project, *groups) if target and target != fallback]
+                payload["semantic_projects"] = list(dict.fromkeys(
+                    [*priority, *sorted(set(projects.values()))]
+                ))[:64]
+                labels = {target: display_names[target] for target in payload["semantic_projects"]
+                          if target in display_names and target in (project, hint)}
+                if labels:
+                    payload["project_labels"] = labels
                 # 仅为重新分组的摘要附上原行序，不重复发送正文或过滤前的内容。
                 order = [i for project in groups for i in positions[project]]
                 if order != sorted(order):
                     payload["line_order"] = order
                 # 仅附上本来就在候选列表中的标识。原始回复和表格不能进入请求或重试队列。
-                hint = turn_project(data.get("last_assistant_message"), projects, aliases, fallback)
                 if hint in payload["semantic_projects"]:
                     payload["turn_project"] = hint
             if queued:
