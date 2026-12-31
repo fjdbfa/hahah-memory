@@ -45,3 +45,4 @@ pre-files53/
 *.objects/
 pending-files/
 pending-summaries/
+.project-sync/
