@@ -9,8 +9,20 @@ MAX_INPUT = 16384
 MAX_LINES = 16
 WHOLE_TURN_PRIVATE = re.compile(
     r"^(?:以上|上述|以下|本轮|整轮)(?:的)?(?:所有|全部)?(?:内容|结果|信息|记录)?[，, ]*"
-    r"(?:请勿共享|不要共享|不能共享|禁止共享|仅自己可见|保密)[。！.!]?$"
+    r"(?:请勿共享|不要共享|不能共享|禁止共享|仅自己可见|请?保密)[。！.!]?$"
 )
+# 否定主项目的分句仍可记录该项目本身的工作，但不能拿它指定整轮归属。
+_NEGATIVE_MAIN = re.compile(
+    r"(?:并?不是|并?非|不属于|不可作为|不是指)\s*(?:本轮|本次|这次)?的?\s*"
+    r"(?:主项目|主线|主要任务|主要工作|本轮项目|本次项目|目标项目|重点)"
+)
+
+
+def main_evidence(text):
+    """客户端与服务端使用一致的主项目证据。"""
+    return _NEGATIVE_MAIN.sub("", text)
+
+
 SENSITIVE = re.compile(
     r"密[钥码]|口令|令牌|凭[据证]|私钥|连接串|访问码|验证码|授权码|签名链接|身份证|手机号|"
     r"password|passwd|secret|api[_ -]?key|private.key|bearer|cookie|authorization|"
@@ -121,7 +133,7 @@ LINK = re.compile(
     r"!?\[([^\]\n]{0,120})\]\(([^)]+)\)|\x60https?://[^\s\x60]+\x60|"
     r"(?:https?|file|ssh)://[^\s，。；！、,;\x60]+", re.I
 )
-LOCAL_PATH = re.compile(r"[a-z]:[\\/]|\\\\|(?:^|[^a-z0-9_./-])/(?:[^/\s]+/)+", re.IGNORECASE)
+LOCAL_PATH = re.compile(r"[a-z]:[\\/]|\\\\|(?:^|[^a-z0-9_./-])/(?:[^/\s]+/|[\w.-]*[a-z_.-][\w.-]*)", re.IGNORECASE)
 # 只替换反引号内无值的用量标题，保留整行其他内容做安全检查；带实际值的行不能命中。
 _EMPTY_USAGE_LABEL = re.compile(
     r"\x60(?:无需额外|不额外消耗|额外消耗|输入|输出)\s*tokens?\s*[:：]\x60(?=\s*(?:后面|中)?的?冒号)", re.I
@@ -198,9 +210,12 @@ def _table_fact(headers, values):
         timestamp = re.fullmatch(r"(\d{4}-\d\d-\d\d) (\d\d):(\d\d):(\d\d)", values[1])
         if timestamp:
             values[1] = timestamp.expand(r"\1 \2时\3分\4秒")
-    for cell in values:
+    for index, cell in enumerate(values):
         normalized = unicodedata.normalize("NFKC", cell)
-        if (not cell or len(cell) > 96 or _TABLE_PRIVATE.search(normalized) or sensitive_line(normalized)
+        # 仅完整的链接处理说明可使用“地址”一词，其他列、实际地址和混入的值仍然拦截。
+        policy = (index > 0 and values[0] in ("发布链接", "提交链接", "链接处理")
+                  and re.fullmatch(r"(?:✅\s*)?(?:移除|删除|去除|隐藏)地址,\s*保留(?:说明|文字|标题)[。.]?", normalized))
+        if (not cell or len(cell) > 96 or (not policy and _TABLE_PRIVATE.search(normalized)) or sensitive_line(normalized)
                 or LINK.search(cell) or LOCAL_PATH.search(cell) or re.search(r"[\x00-\x1f|\\]", normalized)):
             return None
     label, *results = values
@@ -319,8 +334,8 @@ def _source_lines(message, for_routing):
 # 只认明确的 Git 上下文，不把任意十六进制字面量加入行内代码白名单。
 _GIT_ID = r"(?:[0-9a-f]{7,12}|[0-9a-f]{40}|[0-9a-f]{64})"
 _COMMIT = re.compile(
-    rf"(提交号|提交编号|提交哈希|提交|(?<![a-z0-9_])commit(?: id)?)\s*[:：]?\s*"
-    rf"(\x60?)({_GIT_ID})\2(?![a-z0-9_./+=\x60-])", re.I
+    rf"(提交号|提交编号|提交哈希|提交|(?<![a-z0-9_])commit(?: id)?)\s*(?:为|是|[:：])?\s*"
+    rf"(\x60?)({_GIT_ID})\2(?![a-z0-9_/+=\x60-]|\.(?!\s|$))", re.I
 )
 _COMMIT_TARGET = re.compile(rf"https://(?:github|gitlab)\.com/[\w.-]+/[\w.-]+/(?:-/)?commit/({_GIT_ID})", re.I)
 _RELEASE_TARGET = re.compile(r"https://(?:github|gitlab)\.com/[\w.-]+/[\w.-]+/(?:-/)?releases(?:/.*)?", re.I)
@@ -331,7 +346,7 @@ _UNSAFE_LINK = re.compile(
 _BACKUP_PATH = re.compile(
     r"(恢复点|回滚点|备份(?:路径|目录|位置|文件|地址|完成[，,]\s*保存)?)\s*(?:为|是|位于|在|至|到|[:：])?\s*"
     r"(?:\x60(?:/(?!/)|[a-z]:[\\/])[^\x60\r\n]+\x60|"
-    r"(?:/(?!/)|[a-z]:[\\/])[\w./\\+%-]+(?=\s*(?:[，。；、,;]|$)))", re.I
+    r"(?:/(?!/)|[a-z]:[\\/])[\w./\\+%-]+(?=\s*(?:[，。；、,;（(]|$)))", re.I
 )
 
 
@@ -400,6 +415,8 @@ _LABEL = re.compile(r"(?:结果|明细|概览|报告|清单|总结|说明|情况
 
 # 有明确数值的验收结果无需依赖模型，兼顾模型未加载时的本地提取与服务端复核。
 RELEASE_CHECK = re.compile(
+    r"^(?:(?:发布)?提交(?:号|编号|哈希)?|commit(?: id)?)\s+[0-9a-f]{7,12}[。.]?$|"
+    r"^(?:紧急|立即|随即|已(?:经)?)(?:回滚|回退)[。！.!]?$|"
     r"(?:windows|linux|macos|回归|测试|用例)\s*(?:共|已)?(?:通过|跳过|失败)\s*\d+\s*项|"
     r"(?:健康接口|健康检查|管理页|管理界面|http)\s*(?:均|都)?返回\s*(?:http\s*)?[1-5]\d{2}(?!\d)|"
     r"(?:核对|核验|校验)(?:了)?\s*\d+\s*(?:条(?:记忆|历史版本|记录)|份原件)", re.I
@@ -562,7 +579,7 @@ def summarize(message: str, include_general: bool = False) -> str:
     for line in lines:
         semantic = line in scores and (line.endswith(("。", "！", ".")) or short_outcome(line))
         compact = include_general and (short_outcome(line) or semantic_candidate_line(line))
-        if len(line) < 5 and not (compact or semantic):
+        if len(line) < 5 and not (WHOLE_TURN_PRIVATE.fullmatch(line) or compact or semantic):
             continue
         spans = INLINE.findall(line)
         prose = INLINE.sub("字段", line)

@@ -180,7 +180,9 @@ def select_context(rows, handoff, limit, budget=5000):
 
     候选已通过读取权限检查。只压缩本次上下文，不改记忆、标签或原始重要度。
     """
-    recent = sorted(rows, key=lambda r: (r["updated_at"], r["id"]), reverse=True)
+    # 用最后一次有效报告时间排序。去重复用旧正文时不必修改原记录的业务时间。
+    recent = sorted(rows, key=lambda r: (handoff.get(r["id"], r["updated_at"] * 10**9), r["id"]),
+                    reverse=True)
     core = sorted(
         (r for r in recent if r["pinned"] or r["importance"] >= policy.HIGH_IMPORTANCE),
         key=lambda r: (r["pinned"], r["importance"]), reverse=True,
@@ -237,19 +239,24 @@ def listing(c, user, d, encoder, context=False):
             12, "pinned DESC,importance DESC,updated_at DESC,id DESC",
         )
         candidates = {r["id"]: r for r in recent + core}
-        handoff = set()
+        handoff = {}
         if project and d.get("layer") in (None, "project"):
-            # 任务引用只在会话已结束、来源未被改写且仍对当前读者共享时有效。
-            sources = fetch(
-                CONTEXT_FILTER + """ AND m.layer='project' AND m.id IN (
-                    SELECT t.mid FROM hook_task t JOIN hook_session s ON s.sid=t.sid
-                    WHERE s.closed=1 AND s.project=m.project AND t.mid=m.id
-                    AND t.generation=m.generation AND s.actor=m.agent)""",
-                6, "updated_at DESC,id DESC",
-            )
+            # 有效任务按原始时间聚合，避免迟到的回滚或旧编号压过最新一次重发。
+            sources = c.execute(
+                f"""SELECT m.*,coalesce(max(nullif(t.turn_at,0)),m.updated_at*1000000000) AS reported
+                    FROM memories m JOIN hook_task t ON t.mid=m.id AND t.generation=m.generation
+                    JOIN hook_session s ON s.sid=t.sid AND s.actor=m.agent AND s.project=m.project
+                    WHERE {cond} {CONTEXT_FILTER} AND m.layer='project' AND s.closed=1
+                    GROUP BY m.id ORDER BY reported DESC,m.id DESC LIMIT 80 OFFSET ?""",
+                [*args, offset],
+            ).fetchall()
+            extra = []
             for source in sources:
-                handoff.add(source["id"])
-                candidates[source["id"]] = source
+                handoff[source["id"]] = source["reported"]
+                if source["id"] not in candidates:
+                    extra.append(row_out(source))
+            jobs.enrich(c, extra)
+            candidates.update((r["id"], r) for r in extra)
         return {
             "project_summary": jobs.project_summary(c, project, cond, args),
             "ok": True,

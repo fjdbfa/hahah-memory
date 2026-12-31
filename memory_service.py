@@ -27,7 +27,7 @@ from memory_server import (
     transfer,
 )
 from memory_server.access import Principal
-from memory_server.project_routing import PERSONAL, route_turn
+from memory_server.project_routing import PERSONAL, ordered_pieces, route_turn
 from memory_server import project_spaces
 from hook_summary import MAX_LINES, MAX_RESULT, WHOLE_TURN_PRIVATE, fit_summary, recheck_summary, summarize
 from memory_server.encoder import MODEL_NAME, LocalEncoder
@@ -100,8 +100,10 @@ def backup():
 
 
 def backfill():
-    storage.backfill(db, encoder.encode)
-    file_store.backfill(db, encoder)
+    if storage.backfill(db, encoder.encode):
+        live.changed("memory")
+    if file_store.backfill(db, encoder):
+        live.changed("files")
 
 
 def identity(token):
@@ -168,22 +170,37 @@ def write_outcome(c, user, project, content, tags, keep_private=False):
     return mutate(c, user, "write", data, encoder)
 
 
-def writable_routes(user, targets):
-    """客户端分组只是建议。拒绝的分组只能回退作者私有，不能阻塞其他可写项目。"""
+def writable_routes(user, targets, order):
+    """按原始顺序合并无权目标。仅保存每行归属，不再额外保存一份摘要。"""
     accepted = {}
-    private = []
     skipped = 0
+    streams = {p: iter(v[0].splitlines()) for p, v in targets.items()}
+    destinations = {}
     for project, value in targets.items():
-        if project != PERSONAL and user.writable(project):
-            accepted[project] = value
-        elif user.writable(PERSONAL):
-            private.extend(value[0].splitlines())
-        else:
+        destination = project if user.writable(project) else PERSONAL
+        if not user.writable(destination):
             skipped += 1
-    if private:
-        reason = targets.get(PERSONAL, (None, None, "route-personal"))[2]
-        accepted[PERSONAL] = (fit_summary(private), None, reason)
-    return accepted, skipped
+            continue
+        destinations[project] = destination
+    routed = []
+    for project in order:
+        if project in destinations:
+            destination = destinations[project]
+            accepted.setdefault(destination, []).append(next(streams[project]))
+            routed.append(destination)
+    result = {}
+    for project, lines in accepted.items():
+        _, label, reason = targets.get(project, (None, None, "route-personal"))
+        result[project] = ("\n".join(lines), label, reason)
+    return result, skipped, routed
+
+
+def group_summary(items, order):
+    """重试时只重排尚未提交且合并到同一目标的行。旧计划没有行序，沿用分组顺序。"""
+    streams = {target: iter(text.splitlines()) for target, text, _, _ in items}
+    if order is None:
+        return fit_summary(line for stream in streams.values() for line in stream)
+    return fit_summary(next(streams[p]) for p in order if p in streams)
 
 
 def desktop_label(user, project, label):
@@ -195,7 +212,7 @@ def desktop_label(user, project, label):
     return None
 
 
-def deliver_routes(c, user, project, session, turn, task, plan, skipped, archived):
+def deliver_routes(c, user, project, session, turn, task, plan, skipped, archived, order, turn_at):
     """先确认已提交组，再根据当前权限处理剩余任务并合并个人回退。"""
     receipts = dict(c.execute("SELECT target,mid FROM routed_turn_receipts WHERE task=?", (task,)))
     groups = {}
@@ -227,7 +244,7 @@ def deliver_routes(c, user, project, session, turn, task, plan, skipped, archive
         key = turn
         if destination == PERSONAL and all(item[0] != PERSONAL for item in items):
             key = hooks.fingerprint(turn, "personal-fallback", *(item[0] for item in items))
-        summary = fit_summary(line for _, text, _, _ in items for line in text.splitlines())
+        summary = group_summary(items, order)
         reason = items[0][3]
         label = items[0][2]
 
@@ -245,8 +262,11 @@ def deliver_routes(c, user, project, session, turn, task, plan, skipped, archive
                 )
             return result
 
-        results.append(hooks.complete(c, target_sid, key, summary, write_routed, include_general=True,
-                                      selected=True, routed_scope=(user.name, destination)))
+        result = hooks.complete(c, target_sid, key, summary, write_routed, include_general=True,
+                                selected=True, routed_scope=(user.name, destination), turn_at=turn_at)
+        # 每组有独立事务。后续组失败也不能吞掉已提交组的更新。
+        live.committed("task_complete", {}, result)
+        results.append(result)
     project_spaces.link_outcome(c, task, plan, results)
     return {"ok": True, "saved": any(item.get("saved") for item in results), "skipped": skipped,
             "ids": list(dict.fromkeys(item["id"] for item in results if "id" in item))}
@@ -262,8 +282,11 @@ def lifecycle(c, user, op, d):
     sid = hooks.fingerprint(user.name, project, hooks.identifier(d.get("session_id")))
 
     def write(content, tags):
-        return write_outcome(c, user, project, content, tags,
-                             keep_private=op == "task_complete" and d.get("keep_private") is True)
+        # 兼容不发送 routes 的客户端。无个人空间写权限时，仍然收窄为原项目的作者私有。
+        confidential = any(WHOLE_TURN_PRIVATE.fullmatch(line) for line in content.splitlines())
+        destination = PERSONAL if confidential and user.writable(PERSONAL) else project
+        return write_outcome(c, user, destination, content, tags,
+                             keep_private=confidential or (op == "task_complete" and d.get("keep_private") is True))
 
     def context():
         layer = "agent" if project == "codex-local-personal" else "project"
@@ -273,6 +296,10 @@ def lifecycle(c, user, op, d):
         return hooks.open_session(c, sid, user.name, project, context, op == "session_start")
     if op == "task_complete":
         require(user.writable(project), "项目没有写权限", 403)
+        now = time.time_ns()
+        turn_at = d.get("turn_at")
+        if type(turn_at) is not int or not now - 86400 * 10**9 <= turn_at <= now + 60 * 10**9:
+            turn_at = now
         routes = d.get("routes")
         if routes is not None:
             require(isinstance(routes, list) and 1 <= len(routes) <= MAX_LINES, "无效的归类结果")
@@ -299,40 +326,41 @@ def lifecycle(c, user, op, d):
                     targets[target] = (safe, label, "route-personal" if target == PERSONAL else "route-name")
             turn = hooks.identifier(d.get("turn_id"))
             task = hooks.fingerprint(sid, "routing-plan", turn)
-            stored = project_spaces.turn_plan(c, task, with_skips=True)
+            stored = project_spaces.turn_plan(c, task, with_meta=True)
             skipped = 0
             candidates = d.get("semantic_projects")
             archived = project_spaces.archived_projects(c)
             if stored is None:
                 previous = None
-                now = time.time_ns()
-                turn_at = d.get("turn_at")
-                if type(turn_at) is not int or not now - 86400 * 10**9 <= turn_at <= now + 60 * 10**9:
-                    turn_at = 0
+                order = []
                 if any(WHOLE_TURN_PRIVATE.fullmatch(line)
                        for text, _, _ in targets.values() for line in text.splitlines()):
-                    private_lines = [line for text, _, _ in targets.values() for line in text.splitlines()]
-                    targets = {PERSONAL: (fit_summary(private_lines), None, "route-personal")}
+                    pieces = ordered_pieces(targets, d.get("line_order"))
+                    order = [PERSONAL] * len(pieces)
+                    targets = {PERSONAL: ("\n".join(line for line, _ in pieces), None, "route-personal")}
                 elif user.desktop_projects and isinstance(candidates, list) and len(candidates) <= 64:
                     if project not in archived:
                         previous = project_spaces.previous_topic(c, sid, user, candidates, archived, turn_at)
                     targets = route_turn(c, user, encoder, targets, candidates, archived,
-                                         hint=d.get("turn_project"), previous=previous, line_order=d.get("line_order"))
+                                         hint=d.get("turn_project"), previous=previous,
+                                         line_order=d.get("line_order"), order=order)
+                else:
+                    order = [p for _, p in ordered_pieces(targets, d.get("line_order"))]
                 labels = d.get("project_labels")
                 if isinstance(labels, dict):
                     targets = {target: (text, label or desktop_label(user, target, labels.get(target)), reason)
                                for target, (text, label, reason) in targets.items()}
-                targets, skipped = writable_routes(user, targets)
+                targets, skipped, order = writable_routes(user, targets, order)
                 require(targets or not skipped, "无可写目标和个人空间", 403)
                 inherited = any(reason == "route-followup" for _, _, reason in targets.values())
                 anchor = previous["anchored_at"] if inherited and previous else None
                 stored = project_spaces.turn_plan(c, task, targets, scope=sid, anchor=anchor,
-                                                 skipped=skipped, turn_at=turn_at, with_skips=True)
-            plan, skipped = stored
+                                                 skipped=skipped, turn_at=turn_at, order=order, with_meta=True)
+            plan, skipped, order, turn_at = stored
             return deliver_routes(c, user, project, hooks.identifier(d.get("session_id")),
-                                  turn, task, plan, skipped, archived)
+                                  turn, task, plan, skipped, archived, order, turn_at)
         return hooks.complete(c, sid, d.get("turn_id"), d.get("summary"), write,
-                              include_general=d.get("include_general") is True)
+                              include_general=d.get("include_general") is True, turn_at=turn_at)
     require(user.writable(project), "项目没有写权限", 403)
     return hooks.finish(c, sid, user, project)
 
@@ -379,7 +407,8 @@ def dispatch(user, op, d):
         marker = live.snapshot()
         return dict(_dispatch(user, op, d), live=marker)
     result = _dispatch(user, op, d)
-    live.committed(op, d, result)
+    if op != "task_complete" or d.get("routes") is None:
+        live.committed(op, d, result)
     return result
 
 

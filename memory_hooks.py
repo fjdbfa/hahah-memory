@@ -59,7 +59,8 @@ CREATE TABLE IF NOT EXISTS hook_session(
 CREATE INDEX IF NOT EXISTS hook_idle ON hook_session(closed,touched);
 CREATE TABLE IF NOT EXISTS hook_task(
  id INTEGER PRIMARY KEY, sid TEXT NOT NULL REFERENCES hook_session(sid) ON DELETE CASCADE,
- turn TEXT NOT NULL, mid INTEGER NOT NULL, generation INTEGER NOT NULL, UNIQUE(sid,turn));
+ turn TEXT NOT NULL, mid INTEGER NOT NULL, generation INTEGER NOT NULL,
+ turn_at INTEGER NOT NULL DEFAULT 0, UNIQUE(sid,turn));
 CREATE INDEX IF NOT EXISTS hook_recent ON hook_task(sid,id);
 CREATE INDEX IF NOT EXISTS hook_source ON hook_task(mid,generation);
 CREATE TABLE IF NOT EXISTS hook_sink(
@@ -72,6 +73,10 @@ COMMIT;
 def initialize(c: sqlite3.Connection) -> None:
     """只安装派生表和触发器，旧库升级不会批量投递历史数据。"""
     c.executescript(SCHEMA)
+    with c:
+        c.execute("BEGIN IMMEDIATE")
+        if "turn_at" not in {r[1] for r in c.execute("PRAGMA table_info(hook_task)")}:
+            c.execute("ALTER TABLE hook_task ADD COLUMN turn_at INTEGER NOT NULL DEFAULT 0")
 
 
 def fingerprint(*parts: str) -> str:
@@ -149,7 +154,8 @@ def open_session(c, sid, actor, project, context, start):
         return out
 
 
-def complete(c, sid, turn, text, write, include_general=False, *, selected=False, routed_scope=None):
+def complete(c, sid, turn, text, write, include_general=False, *, selected=False, routed_scope=None,
+             turn_at=0):
     """每个宿主轮次只提交一次。任务引用与原文一起提交，失败一起回滚。"""
     turn = fingerprint(identifier(turn))
     summary = recheck_summary(text) if selected else summarize(text, include_general=include_general)
@@ -171,8 +177,8 @@ def complete(c, sid, turn, text, write, include_general=False, *, selected=False
         result = write(summary, ["auto-task"])
         m = result["memory"]
         c.execute(
-            "INSERT INTO hook_task(sid,turn,mid,generation) VALUES(?,?,?,?)",
-            (sid, turn, m["id"], m["generation"]),
+            "INSERT INTO hook_task(sid,turn,mid,generation,turn_at) VALUES(?,?,?,?,?)",
+            (sid, turn, m["id"], m["generation"], turn_at or time.time_ns()),
         )
         c.execute("UPDATE hook_session SET touched=unixepoch(),dirty=1 WHERE sid=? AND closed=0", (sid,))
         return {"ok": True, "saved": not result.get("duplicate", False), "id": m["id"]}
@@ -198,8 +204,11 @@ def finish(c, sid, user, project, idle=False):
         sources = c.execute(
             f"""SELECT m.id FROM hook_task t
           JOIN memories m ON m.id=t.mid AND m.generation=t.generation
-          WHERE t.sid=? AND {cond} AND m.project=? GROUP BY m.id ORDER BY max(t.id) DESC LIMIT 6""",
-            [sid, *args, project],
+          WHERE t.sid=? AND {cond} AND m.project=? AND m.agent=?
+            AND instr(','||lower(m.tags)||',', ',auto-session,')=0
+            AND NOT EXISTS (SELECT 1 FROM org_live o WHERE o.mid=m.id AND o.state='disputed')
+          GROUP BY m.id ORDER BY max(t.turn_at) DESC,max(t.id) DESC LIMIT 6""",
+            [sid, *args, project, user.name],
         ).fetchall()
         return {"ok": True, "saved": False, "source_ids": [r["id"] for r in sources]}
 

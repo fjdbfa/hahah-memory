@@ -43,6 +43,15 @@ def _create(c, user, d, encoder):
             c.execute("BEGIN IMMEDIATE")
         existing = storage.duplicate(c, row)
         if existing:
+            # 同一作者再次提交冷藏正文时复用编号，保留人工设置；旧整理批次随版本失效。
+            if existing["agent"] == user.name and c.execute(
+                "SELECT 1 FROM org_live WHERE mid=? AND state='cold'", (existing["id"],)
+            ).fetchone():
+                mid = existing["id"]
+                c.execute("UPDATE memories SET generation=generation+1,updated_at=unixepoch() WHERE id=?", (mid,))
+                c.execute("UPDATE indexed SET generation=generation+1 WHERE mid=?", (mid,))
+                current = c.execute("SELECT * FROM memories WHERE id=?", (mid,)).fetchone()
+                return {"ok": True, "reactivated": True, "memory": row_out(current)}
             return {
                 "ok": True,
                 "duplicate": True,

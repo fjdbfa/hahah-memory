@@ -129,7 +129,13 @@ def search(c, user, d, encoder, query_vectors=None):
     FROM {CURRENT} JOIN ranked r ON f.file_id=r.file_id
     WHERE rn=1 ORDER BY exact DESC,named DESC,distance,v.importance DESC,f.file_id LIMIT ? OFFSET ?"""
     vector = vectors[0] if vectors else None
-    rows = c.execute(sql, [q, q, vector, vector, *args, *page(d, 8)]).fetchall()
+    limit, offset = page(d, 8)
+    params = [q, q, vector, vector, *args]
+    rows = c.execute(sql, [*params, limit, offset]).fetchall()
+    # 窗口计数需要至少一行。仅空的后续页用相同授权与匹配条件取回总量。
+    first = rows[0] if rows else None
+    if first is None and offset:
+        first = c.execute(sql, [*params, 1, 0]).fetchone()
     items = []
     for row in rows:
         item = metadata(user, row)
@@ -141,7 +147,7 @@ def search(c, user, d, encoder, query_vectors=None):
     return {
         "ok": True,
         "files": items,
-        "total": rows[0]["total"] if rows else 0,
+        "total": first["total"] if first else 0,
         "vector_ready": bool(vectors),
     }
 
@@ -221,8 +227,9 @@ def duplicate(c, owner, project, digest, file_id):
     """仅在同作者同项目内去重，绝不通过重复提示透露他人的文件。"""
     row = c.execute(
         f"""SELECT {FIELDS} FROM {CURRENT}
-        WHERE f.owner=? AND f.project=? AND v.sha256=?""",
-        (owner, project, digest),
+        WHERE f.owner=? AND f.project=? AND v.sha256=?
+        ORDER BY (f.file_id=?) DESC,f.file_id LIMIT 1""",
+        (owner, project, digest, file_id),
     ).fetchone()
     require(not row or not file_id or file_id == row["file_id"], "该内容已属于当前项目的另一份文件", 409)
     return row

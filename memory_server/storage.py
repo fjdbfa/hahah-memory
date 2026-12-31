@@ -134,6 +134,7 @@ def index(c, mid, vectors):
 
 
 def backfill(db, encode):
+    updated = 0
     with closing(db()) as c:
         missing = c.execute("""SELECT m.* FROM memories m LEFT JOIN indexed i ON i.mid=m.id
            LEFT JOIN vec_mem v ON v.rowid=m.id WHERE m.deleted=0 AND
@@ -149,6 +150,8 @@ def backfill(db, encode):
                     (row["id"], row["generation"]),
                 ).fetchone():
                     index(c, row["id"], vectors)
+                    updated += 1
+    return updated
 
 
 def duplicate(c, r, exclude=0):
@@ -184,9 +187,21 @@ def backup(base, db):
         finally:
             # 只清理本次未发布的快照，原件缺失时下次维护仍可重试。
             temp.unlink(missing_ok=True)
-        for f in sorted(folder.glob("v5-????-??-??.db"))[:-14]:
-            if re.fullmatch(r"v5-\d{4}-\d\d-\d\d\.db", f.name) and not f.is_symlink():
-                f.unlink()
-                objects = f.with_suffix(".objects")
-                if objects.is_dir() and not objects.is_symlink():
-                    shutil.rmtree(objects)
+    # 每次维护都重试过期快照清理。数据库已删除但原件仍被占用的旧快照也会被发现。
+    snapshots = sorted(f for f in folder.glob("v5-????-??-??.db")
+                       if re.fullmatch(r"v5-\d{4}-\d\d-\d\d\.db", f.name) and not f.is_symlink() and f.is_file())
+    if len(snapshots) < 14:
+        return
+    for expired in snapshots[:-14]:
+        try:
+            expired.unlink(missing_ok=True)
+        except PermissionError:
+            continue
+    for objects in folder.glob("v5-????-??-??.objects"):
+        if (re.fullmatch(r"v5-\d{4}-\d\d-\d\d\.objects", objects.name)
+                and objects.stem < snapshots[-14].stem and not objects.with_suffix(".db").exists()
+                and not objects.is_symlink() and objects.is_dir()):
+            try:
+                shutil.rmtree(objects)
+            except PermissionError:
+                continue

@@ -4,7 +4,7 @@ import unicodedata
 from collections import Counter
 from functools import lru_cache
 
-from hook_summary import RESULT, fit_summary, semantic_candidate_line, short_outcome
+from hook_summary import RESULT, fit_summary, main_evidence, semantic_candidate_line, short_outcome
 from memory_semantics import unit
 
 from .assessment import PERSONAL_PREFERENCE, SENSITIVE_VALUE, private_intent
@@ -271,7 +271,7 @@ def primary_topic(texts, topics):
         if topic in (None, PERSONAL):
             continue
         votes[topic] += 1
-        if MAIN_SUBJECT.search(text):
+        if MAIN_SUBJECT.search(main_evidence(text)):
             focus.add(topic)
     if focus:
         return next(iter(focus)) if len(focus) == 1 else None
@@ -486,9 +486,8 @@ def select_outcomes(encoder, pieces):
     return [piece for i, piece in enumerate(pieces) if i not in rejected]
 
 
-def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, previous=None, line_order=None):
-    """对单轮已过滤摘要生成分组计划。每个空间只保留一组，交由原有事务机制去重并写入。"""
-    allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
+def ordered_pieces(targets, line_order):
+    """按客户端行序还原过滤后的完整摘要，私有与普通归类共用相同校验。"""
     pieces = [
         (line, project) for project, (text, _, _) in targets.items()
         for line in text.splitlines()
@@ -499,6 +498,14 @@ def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, pr
                 and all(type(i) is int for i in line_order)
                 and sorted(line_order) == list(range(len(pieces))), "摘要行序无效")
         pieces = [piece for _, piece in sorted(zip(line_order, pieces, strict=True))]
+    return pieces
+
+
+def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, previous=None,
+               line_order=None, order=None):
+    """对单轮已过滤摘要生成分组计划。保留逐行目的地以便重试时按原顺序重新合并。"""
+    allowed = {p for p in candidates if isinstance(p, str) and user.writable(p) and p not in archived}
+    pieces = ordered_pieces(targets, line_order)
     pieces = select_outcomes(encoder, pieces)
     known = {p for p in candidates if isinstance(p, str)} | set(targets)
     blocked = {p for p in known if p in archived or not user.writable(p)}
@@ -515,11 +522,13 @@ def route_turn(c, user, encoder, targets, candidates, archived, *, hint=None, pr
             destination, reason = PERSONAL, "route-personal"
         elif proposed in archived or destination in archived:
             destination, reason = PERSONAL, "route-archived"
+        if order is not None:
+            order.append(destination)
         groups.setdefault(destination, []).append(line)
         if destination not in reasons or priority[reason] > priority[reasons[destination]]:
             reasons[destination] = reason
     labels = {target: label for target, (_, label, _) in targets.items()}
     return {
-        project: (fit_summary(lines), labels.get(project), reasons[project])
+        project: ("\n".join(lines) if order is not None else fit_summary(lines), labels.get(project), reasons[project])
         for project, lines in groups.items()
     }

@@ -81,16 +81,33 @@ def _parse_snapshot(user, d):
 def _check_conflicts(c, records, schema):
     """区分原样重放与 ID/内容冲突，共用于预览和正式导入。"""
     existing = {r["id"]: r for r in c.execute("SELECT * FROM memories")}
+    # 同一导入批次的可见正文也参与查重。旧格式用来源映射保留替代链指向。
     skipped = set()
+    pending = {}
+    resolved = {}
+    aliases = {}
+    now = int(time.time())
     for i, r in records.items():
         if i in existing and all(existing[i][k] == r[k] for k in VERSIONED):
             skipped.add(i)
-        elif i in existing and schema == 5:
+            continue
+        if i in existing and schema == 5:
             raise Problem("目标 ID 与现存数据冲突，已取消整批导入", 409)
-        elif i not in existing and not r["deleted"] and not r["superseded_by"] and duplicate(c, r):
-            require(schema != 5, "目标库中已存在同范围记忆", 409)
+        if (r["deleted"] or r["superseded_by"] is not None
+                or (r["expires_at"] is not None and r["expires_at"] <= now)):
+            continue
+        key = (scope_id(r), r["content_digest"], r["content"])
+        match = duplicate(c, r)
+        if match or key in pending:
+            require(schema != 5, "目标库或快照中已存在同范围记忆", 409)
             skipped.add(i)
-    return existing, skipped
+            if match:
+                resolved[i] = match["id"]
+            else:
+                aliases[i] = pending[key]
+        else:
+            pending[key] = i
+    return existing, skipped, resolved, aliases
 
 
 def _id_mapping(records, existing, skipped):
@@ -111,7 +128,7 @@ def _id_mapping(records, existing, skipped):
 def import_json(c, user, d, base, encoder):
     """先验证完整快照，预览不计算向量。实际写入前在同一事务中重验业务版本。"""
     records, archived = _parse_snapshot(user, d)
-    existing, skipped = _check_conflicts(c, records, d.get("schema"))
+    existing, skipped, resolved, aliases = _check_conflicts(c, records, d.get("schema"))
     if d.get("dry_run"):
         return {
             "ok": True,
@@ -142,6 +159,8 @@ def import_json(c, user, d, base, encoder):
                 or d.get("schema") != 5
             )
             mapping = _id_mapping(records, existing, skipped)
+            mapping.update(resolved)
+            mapping.update({i: mapping[source] for i, source in aliases.items()})
 
             def remap(i, r):
                 return dict(

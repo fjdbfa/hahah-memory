@@ -45,29 +45,34 @@ def archived_projects(c):
 
 
 def turn_plan(c, task, proposed=None, *, scope=None, anchor=None, skipped=0, turn_at=0,
-              with_skips=False):
+              order=None, with_meta=False):
     """先保存分组结果，再分组提交。重试沿用同一计划，避免模型变化导致重复入库。"""
     if proposed is not None:
         with c:
+            turn_at = turn_at or time.time_ns()
+            plan = {"targets": proposed, "skipped": skipped, "order": order, "turn_at": turn_at}
             inserted = c.execute("INSERT OR IGNORE INTO routed_turn_plans(task,plan) VALUES (?,?)",
-                                 (task, json.dumps({"targets": proposed, "skipped": skipped}, ensure_ascii=False)))
+                                 (task, json.dumps(plan, ensure_ascii=False)))
             if inserted.rowcount and scope:
                 # 新一轮先切断上一轮；只有成功提交且主题唯一时才挂接新来源。
                 # 重投旧计划不能覆盖后来的项目，继承也不延长原始主题的有效期。
                 c.execute("""INSERT INTO routed_turn_context(scope,task,anchored_at,turn_at)
-                             VALUES (?,?,coalesce(?,unixepoch()),?)
+                             VALUES (?,?,coalesce(?,min(?,unixepoch())),?)
                              ON CONFLICT(scope) DO UPDATE SET task=excluded.task,mid=NULL,
                                  generation=NULL,anchored_at=excluded.anchored_at,turn_at=excluded.turn_at
                              WHERE routed_turn_context.turn_at <= excluded.turn_at""",
-                          (scope, task, anchor, turn_at or time.time_ns()))
+                          (scope, task, anchor, turn_at // 10**9, turn_at))
             c.execute("DELETE FROM routed_turn_plans WHERE created_at < unixepoch()-604800")
     row = c.execute("SELECT plan FROM routed_turn_plans WHERE task=?", (task,)).fetchone()
     if not row:
         return None
     value = json.loads(row[0])
     # 旧版本只持久化目标分组。
-    targets, count = (value["targets"], value["skipped"]) if isinstance(value.get("skipped"), int) else (value, 0)
-    return (targets, count) if with_skips else targets
+    if not isinstance(value.get("skipped"), int):
+        value = {"targets": value, "skipped": 0}
+    if with_meta:
+        return value["targets"], value["skipped"], value.get("order"), value.get("turn_at", 0)
+    return value["targets"]
 
 
 def previous_topic(c, scope, user, candidates, archived, turn_at=0):
@@ -112,6 +117,15 @@ def directory(c, rows):
     return list(projects.values())
 
 
+def _check_label(c, label, project):
+    """写锁内校验活跃空间名称，归档空间可先改名再恢复。"""
+    if label:
+        require(not c.execute(
+            "SELECT 1 FROM managed_project_spaces WHERE label=? COLLATE NOCASE AND archived=0 AND project<>?",
+            (label, project),
+        ).fetchone(), "已有同名的管理空间", 409)
+
+
 def manage(c, user, data):
     """仅管理员可以创建空空间、修改展示名、归档或恢复。"""
     require(user.admin, "需要管理员权限", 403)
@@ -126,9 +140,7 @@ def manage(c, user, data):
     with c:
         c.execute("BEGIN IMMEDIATE")
         if operation == "create":
-            require(not c.execute(
-                "SELECT 1 FROM managed_project_spaces WHERE label=? COLLATE NOCASE AND archived=0", (label,)
-            ).fetchone(), "已有同名的管理空间", 409)
+            _check_label(c, label, "")
             project = "project-" + uuid.uuid4().hex
             c.execute("INSERT INTO managed_project_spaces(project,label) VALUES (?,?)", (project,label))
         else:
@@ -147,6 +159,8 @@ def manage(c, user, data):
             require(current or old, "项目空间不存在", 404)
             label = label if operation == "rename" else current[0] if current else ""
             archived = int(operation == "archive" or (operation == "rename" and current and current[1]) or 0)
+            if not archived:
+                _check_label(c, label, project)
             c.execute(
                 """INSERT INTO managed_project_spaces VALUES (?,?,?)
                    ON CONFLICT(project) DO UPDATE SET label=excluded.label, archived=excluded.archived""",

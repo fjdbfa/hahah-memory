@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 BASE = Path(__file__).resolve().parent
 if sys.flags.isolated:
     sys.path.insert(0, str(BASE))
-from hook_summary import filtered_lines, summarize
+from hook_summary import filtered_lines, main_evidence, summarize
 
 EVENTS = {
     "SessionStart": "session_start",
@@ -209,7 +209,7 @@ def turn_project(message, projects, aliases, fallback):
                 continue
             row.update(owners[name])
         found.update(row)
-        if _MAIN_LABEL.search(text):
+        if _MAIN_LABEL.search(main_evidence(text)):
             focused.update(row)
     choices = focused or found
     return next(iter(choices)) if len(choices) == 1 else None
@@ -306,6 +306,10 @@ def handle(data: dict, config: dict, post=request) -> dict:
                 for target, text in groups.items()
             ]
             payload = dict(body, turn_id=turn, turn_at=time.time_ns(), routes=routes)
+            # 仅为重新分组的摘要附上原行序，不重复发送正文或过滤前的内容。
+            order = [i for project in groups for i in positions[project]]
+            if order != sorted(order):
+                payload["line_order"] = order
             if config.get("semantic_project_routing") is True:
                 hint = turn_project(data.get("last_assistant_message"), projects, aliases, fallback)
                 # 明确匹配的项目和当前空间优先于其他候选。
@@ -317,10 +321,6 @@ def handle(data: dict, config: dict, post=request) -> dict:
                           if target in display_names and target in (project, hint)}
                 if labels:
                     payload["project_labels"] = labels
-                # 仅为重新分组的摘要附上原行序，不重复发送正文或过滤前的内容。
-                order = [i for project in groups for i in positions[project]]
-                if order != sorted(order):
-                    payload["line_order"] = order
                 # 仅附上本来就在候选列表中的标识。原始回复和表格不能进入请求或重试队列。
                 if hint in payload["semantic_projects"]:
                     payload["turn_project"] = hint

@@ -64,7 +64,10 @@ class LiveFeed:
                 return
         elif op not in MEMORY_WRITES and op not in FILE_WRITES:
             return
-        key = "files" if op in FILE_WRITES else "memory"
+        self.changed("files" if op in FILE_WRITES else "memory")
+
+    def changed(self, key):
+        """已提交的业务或索引变更唤醒对应列表，不传递正文。"""
         with self._condition:
             self._versions[key] = uuid.uuid4().hex
             self._condition.notify_all()

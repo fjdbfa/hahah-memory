@@ -91,10 +91,10 @@ def drain_jobs(directory, config, send, *, attempted=None, load_config=None):
                 current = load_config() if load_config else config
                 if current.get("queue_summaries") is False:
                     return
-                drain_one(job, current, send)
+                drain_one(job, current, send, load_config=load_config)
 
 
-def drain_one(job, config, send):
+def drain_one(job, config, send, *, load_config=None):
     """旧格式缺少作者证明，或配置、凭据改变时保留密文，禁止改投。"""
     try:
         if time.time() - job.stat().st_mtime > MAX_AGE:
@@ -107,7 +107,13 @@ def drain_one(job, config, send):
         for pause in (0, 2, 8):
             if pause:
                 time.sleep(pause)
-            if item["key_hash"] != key_hash(config):
+            # 退避期间允许停用队列；绑定或身份变化时隔离旧任务，不能沿用休眠前的目标。
+            if load_config:
+                config = load_config()
+                if config.get("queue_summaries") is not True:
+                    return
+            if (time.time() - job.stat().st_mtime > MAX_AGE or item["target"] != binding(config)
+                    or item["key_hash"] != key_hash(config)):
                 job.replace(job.with_suffix(".failed"))
                 return
             try:

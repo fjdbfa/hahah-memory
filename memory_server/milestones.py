@@ -19,8 +19,11 @@ _UNCONFIRMED = re.compile(
     re.IGNORECASE,
 )
 _REVERTED = re.compile(
-    r"已(?:经)?(?:被)?(?:回滚|撤回|回退|撤销推送)|回滚至|回退到|(?:随后|最终|紧急|被迫)(?:回滚|回退)|\brolled back\b",
+    r"已(?:经)?(?:被)?(?:回滚|撤回|回退|撤销推送)|回滚至|回退到|(?:随后|最终|紧急|被迫|立即|随即)(?:回滚|回退)|\brolled back\b",
     re.IGNORECASE,
+)
+_CONDITIONAL_ROLLBACK = re.compile(
+    r"(?:如果|若|假如|一旦|必要时|计划|将会|建议|预案)[^。；;！!\n]{0,40}?(?:紧急|立即|随即)(?:回滚|回退)"
 )
 # 完成动作与发布对象必须在同一个短句中。限制间隔，避免把前句的测试结果套到后续计划上。
 _ACTION = r"(?:部署|(?:升级(?:并|后)?|更新并)?上线|发布|发版|迁移|交付)"
@@ -72,11 +75,14 @@ def milestone_reason(content: str, semantic: str) -> str:
     pushed = False
     verified = False
     # 表格的预期列只描述目标，里程碑使用实际结果列。
-    content = re.sub(r"[，,]\s*预期(?:结果|状态)\s+[^，,\n]*[，,](?=\s*实际(?:结果|状态)\s)", "，", content)
+    content = re.sub(r"[，,]\s*预期(?:结果|状态)\s+[^\n]*?(?=[，,]\s*实际(?:结果|状态)\s|$)",
+                     "", content, flags=re.M)
+    # 只展开检查表的实际值。叙述中的引用、文案以及“是否保存”中的引文仍不参与判断。
+    content = re.sub(r"^(检查结果，[^「」\n]+)「([^「」\n]+)」。$", r"\1 \2。", content, flags=re.M)
     for sentence in _SENTENCES.split(_QUOTED.sub(" ", content)):
         if not sentence.strip():
             continue
-        if _REVERTED.search(sentence):
+        if _REVERTED.search(_CONDITIONAL_ROLLBACK.sub(" ", sentence)):
             reason = ""
             pushed = verified = False
             continue

@@ -80,29 +80,40 @@ def put(base, digest, raw, *, repair=False):
         except Problem as error:
             if not repair or error.status != 503 or hashlib.sha256(raw).hexdigest() != digest:
                 raise
-    with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".pending", delete=False) as f:
-        tmp = Path(f.name)
-        try:
+    tmp = None
+    try:
+        # Windows 必须在关闭句柄后才可删除临时文件，保留最初的写盘错误。
+        with tempfile.NamedTemporaryFile(dir=path.parent, suffix=".pending", delete=False) as f:
+            tmp = Path(f.name)
             f.write(raw)
             f.flush()
             os.fsync(f.fileno())
-        except Exception:
-            tmp.unlink(missing_ok=True)
-            raise
-    try:
         os.replace(tmp, path)
     finally:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            _reclaim(tmp)
+
+
+def _reclaim(path):
+    """已提交的删除不可回滚。暂被占用的孤立原件由后续维护再次回收。"""
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        return False
+    return True
 
 
 def collect(c, base, hashes=None):
     """删除最后一个引用后才回收原件。每日补偿清理中途退出留下的孤立对象。"""
     with OBJECTS_LOCK:
         if hashes is None:
+            for tmp in folder(base).glob("tmp*.pending"):
+                if re.fullmatch(r"tmp[a-z0-9_]{8}\.pending", tmp.name) and not tmp.is_symlink() and tmp.is_file():
+                    _reclaim(tmp)
             hashes = [p.name for p in folder(base).iterdir() if re.fullmatch("[0-9a-f]{64}", p.name)]
         for digest in hashes:
             if not c.execute("SELECT 1 FROM file_versions WHERE sha256=? LIMIT 1", (digest,)).fetchone():
-                path_for(base, digest).unlink(missing_ok=True)
+                _reclaim(path_for(base, digest))
 
 
 def backup_objects(base, snapshot, final):
@@ -138,6 +149,7 @@ def backup_objects(base, snapshot, final):
 
 def backfill(db, encoder):
     """向量服务恢复后按批补索引，版本可能在推理期间被删除。"""
+    updated = 0
     with closing(db()) as c:
         while True:
             rows = c.execute(
@@ -149,8 +161,10 @@ def backfill(db, encoder):
             if not vectors:
                 break
             with c:
-                c.executemany(
+                result = c.executemany(
                     """UPDATE file_chunks SET vector=? WHERE file_id=? AND version=?
                     AND position=? AND vector IS NULL""",
                     [(v, *r[:3]) for r, v in zip(rows, vectors, strict=True)],
                 )
+            updated += result.rowcount
+    return updated
