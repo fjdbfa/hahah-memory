@@ -2,6 +2,8 @@
 
 import re
 
+from hook_summary import RELEASE_CHECK
+
 # 只在已确认主项目的同轮摘要中使用。示例描述工程活动，不绑定具体项目名。
 DELIVERY_EXAMPLES = (
     "处理短文本时结合语义特征和本地模型做判断。",
@@ -83,6 +85,8 @@ def is_delivery_detail(text: str) -> bool:
         text = re.sub(r"讨论(?=[^。；，,]{1,32}(?:不再|不会再|仍会|继续|已能|已可)(?:被)?(?:误)?(?:过滤|脱敏|拦截|屏蔽|判为))", "", text)
     if _NON_RESULT.search(text):
         return False
+    if RELEASE_CHECK.search(text):
+        return True
     for clause in _BOUNDARY.split(text):
         for subject, action in _PAIRS:
             for match in subject.finditer(clause):

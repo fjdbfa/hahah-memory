@@ -117,8 +117,11 @@ RESULT = re.compile(
     r"\b(fixed|added|implemented|completed|updated|tested|passed|failed|deployed|pending|next steps?)\b",
     re.IGNORECASE,
 )
-LINK = re.compile(r"!?\[([^\]\n]{0,120})\]\([^)]+\)|(?:https?|file|ssh)://\S+", re.IGNORECASE)
-LOCAL_PATH = re.compile(r"[a-z]:[\\/]|\\\\|(?:^|\s)/(?:[^/\s]+/)+", re.IGNORECASE)
+LINK = re.compile(
+    r"!?\[([^\]\n]{0,120})\]\(([^)]+)\)|\x60https?://[^\s\x60]+\x60|"
+    r"(?:https?|file|ssh)://[^\s，。；！、,;\x60]+", re.I
+)
+LOCAL_PATH = re.compile(r"[a-z]:[\\/]|\\\\|(?:^|[^a-z0-9_./-])/(?:[^/\s]+/)+", re.IGNORECASE)
 # 只替换反引号内无值的用量标题，保留整行其他内容做安全检查；带实际值的行不能命中。
 _EMPTY_USAGE_LABEL = re.compile(
     r"\x60(?:无需额外|不额外消耗|额外消耗|输入|输出)\s*tokens?\s*[:：]\x60(?=\s*(?:后面|中)?的?冒号)", re.I
@@ -313,6 +316,48 @@ def _source_lines(message, for_routing):
             yield raw
 
 
+# 只认明确的 Git 上下文，不把任意十六进制字面量加入行内代码白名单。
+_GIT_ID = r"(?:[0-9a-f]{7,12}|[0-9a-f]{40}|[0-9a-f]{64})"
+_COMMIT = re.compile(
+    rf"(提交号|提交编号|提交哈希|提交|(?<![a-z0-9_])commit(?: id)?)\s*[:：]?\s*"
+    rf"(\x60?)({_GIT_ID})\2(?![a-z0-9_./+=\x60-])", re.I
+)
+_COMMIT_TARGET = re.compile(rf"https://(?:github|gitlab)\.com/[\w.-]+/[\w.-]+/(?:-/)?commit/({_GIT_ID})", re.I)
+_RELEASE_TARGET = re.compile(r"https://(?:github|gitlab)\.com/[\w.-]+/[\w.-]+/(?:-/)?releases(?:/.*)?", re.I)
+_UNSAFE_LINK = re.compile(
+    r"://[^/\s]+@|[?&#](?:[\w-]*(?:token|signature|secret|password|credential)|sig|key|api[_-]?key)=",
+    re.I
+)
+_BACKUP_PATH = re.compile(
+    r"(恢复点|回滚点|备份(?:路径|目录|位置|文件|地址|完成[，,]\s*保存)?)\s*(?:为|是|位于|在|至|到|[:：])?\s*"
+    r"(?:\x60(?:/(?!/)|[a-z]:[\\/])[^\x60\r\n]+\x60|"
+    r"(?:/(?!/)|[a-z]:[\\/])[\w./\\+%-]+(?=\s*(?:[，。；、,;]|$)))", re.I
+)
+
+
+def _link_label(match):
+    """丢弃地址。无说明的短提交号必须和链接目标吻合，不能从链接中提取项目。"""
+    label = match[1] or ""
+    url = match[2] or match[0].strip("\x60")
+    target = _COMMIT_TARGET.fullmatch(url)
+    if not label and (target or _RELEASE_TARGET.fullmatch(url)):
+        return "发布链接"
+    if target and re.fullmatch(rf"\x60?{_GIT_ID}\x60?", label, re.I):
+        short = label.strip("\x60")
+        if target[1].lower().startswith(short.lower()):
+            return "提交 " + short[:12]
+    return label
+
+
+def _release_prose(raw):
+    """仅保留可公开的提交前缀，先移除备份位置，余下正文仍需整行检查。"""
+    if any(_UNSAFE_LINK.search(m[2] or m[0]) for m in LINK.finditer(raw)):
+        return ""
+    line = LINK.sub(_link_label, raw).replace("**", "").strip(" \t*#-•")
+    line = _COMMIT.sub(lambda m: m[1] + " " + m[3][:12], line)
+    return _BACKUP_PATH.sub(r"\1（路径已脱敏）", line)
+
+
 def filtered_lines(message: str, *, for_routing: bool = False):
     """表格转成事实句后和普通正文一样检查。项目提示不上传原始表格。"""
     if not isinstance(message, str) or len(message) > MAX_INPUT:
@@ -320,7 +365,7 @@ def filtered_lines(message: str, *, for_routing: bool = False):
     for raw in _source_lines(message, for_routing):
         if len(raw) > MAX_RESULT * 3:
             continue
-        line = LINK.sub(r"\1", raw).replace("**", "").strip(" \t*#-•")
+        line = _release_prose(raw)
         line = _EMPTY_USAGE_LABEL.sub("Token 用量标题", line)
         if not line or sensitive_line(line) or "?" in line or "？" in line:
             continue
@@ -353,8 +398,18 @@ _ACTION = re.compile(r"保留|维持|支持|开启|启用|禁用|关闭|增加|�
 _LABEL = re.compile(r"(?:结果|明细|概览|报告|清单|总结|说明|情况|指南|方案|步骤|进展|详情|注意事项)[：:。]?$")
 
 
+# 有明确数值的验收结果无需依赖模型，兼顾模型未加载时的本地提取与服务端复核。
+RELEASE_CHECK = re.compile(
+    r"(?:windows|linux|macos|回归|测试|用例)\s*(?:共|已)?(?:通过|跳过|失败)\s*\d+\s*项|"
+    r"(?:健康接口|健康检查|管理页|管理界面|http)\s*(?:均|都)?返回\s*(?:http\s*)?[1-5]\d{2}(?!\d)|"
+    r"(?:核对|核验|校验)(?:了)?\s*\d+\s*(?:条(?:记忆|历史版本|记录)|份原件)", re.I
+)
+
+
 def short_outcome(line: str) -> bool:
     """仅把同一陈述中不重叠的对象和动作视为短成果。"""
+    if RELEASE_CHECK.search(line):
+        return True
     subjects = list(_OBJECT.finditer(line)) + list(TECHNICAL.finditer(line))
     return any(a.end() <= b.start() or b.end() <= a.start()
                for a in subjects for b in _ACTION.finditer(line))
@@ -363,7 +418,7 @@ def short_outcome(line: str) -> bool:
 def semantic_candidate_line(line: str) -> bool:
     """只把已通过安全检查、具备技术语境的短陈述交给本地模型复核。"""
     return bool(line.endswith(("。", ".", "！")) and (TECHNICAL.search(line) or _OBJECT.search(line))
-                and not _LABEL.search(line))
+                and not _LABEL.search(line) and not RELEASE_CHECK.search(line))
 
 
 # 模型仅处理过滤后的本轮文本，不下载文件、不记录候选正文。
@@ -482,7 +537,7 @@ def fit_summary(lines, scores=None, *, compact_checks=True):
             return (0, 0)
         if WHOLE_TURN_PRIVATE.fullmatch(line):
             return (3, 0)
-        if _fact_line(line) or _TECH_RESULT.search(line):
+        if _fact_line(line) or _TECH_RESULT.search(line) or RELEASE_CHECK.search(line):
             return (2, scores.get(line, 0))
         return (1, scores.get(line, 0))
 
