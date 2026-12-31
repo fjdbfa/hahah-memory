@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <code>V5.4.17</code> &nbsp; <code>Python 3.12</code> &nbsp; <code>SQLite</code> &nbsp; <code>MCP · REST</code>
+  <code>V5.5.0</code> &nbsp; <code>Python 3.12</code> &nbsp; <code>SQLite</code> &nbsp; <code>MCP · REST</code>
 </p>
 
 <p align="center">
@@ -122,7 +122,7 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 }
 ```
 
-### V5.4.17 的摘要和项目归类顺序
+### V5.5.0 的摘要和项目归类顺序
 
 **本轮保密和交接。** 最终回复中单独一行的「本轮保密」「以上内容请保密」会把整轮摘要收进作者私有的个人记忆。项目名旁的否定说明不再指定主项目。归档回退、失败重投和合并私有内容时保留原行序。里程碑以实际结果为准，单列的紧急回滚也会撤销之前的上线判断。
 
@@ -144,7 +144,7 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 
 「继续使用现有本地 BGE 向量模型，无需额外消耗 Token」这类明确的用量解释可以保留。无法判断冒号右侧是否为实际值时仍跳过整行。对照表支持含义明确的中文规则变更。内容归类启用后，每行先独立判断项目，归到同一空间的同类检查项才会合并。语义归类时，钩子用行序号保留先上线、后回滚等事件的实际顺序。
 
-**升级时**先检查旧队列并备份配置。部署服务端且健康检查通过后，同步更新受信目录的 `memory_client.py`、`hook_summary.py`、`summary_outbox.py` 和 `attachment_inbox.py`，保留原配置。新规则不改写历史记忆。旧版未保存成功的只读限制需在「来源 Agent → Agent 授权与密钥」重新勾选并保存。只设置自动项目的只读限制不会额外授予永久访问权。
+**升级时**先检查旧队列并备份配置。部署服务端且健康检查通过后，同步更新受信目录的 `memory_client.py`、`hook_summary.py`、`summary_outbox.py`、`attachment_inbox.py` 和 `project_sync.py`，保留原配置。新规则不改写历史记忆。旧版未保存成功的只读限制需在「来源 Agent → Agent 授权与密钥」重新勾选并保存。只设置自动项目的只读限制不会额外授予永久访问权。
 
 1. 每轮先过滤敏感信息，只在客户端候选和当前账号可写的未归档项目中判断。个人事项保留在作者私有的「个人记忆」。
 2. 按分句识别项目名，排除“顺便提到”“仅作参考”“比如”等旁述。唯一明确的主题优先，向量分数不会否决它。匹配时兼顾内置别名、当前作者的桌面项目名称和管理员命名。可在客户端用 `routing_aliases` 补充简称。
@@ -195,6 +195,38 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 
 ![文件记忆的搜索、共享范围、版本记录与来源详情，使用合成样本](docs/images/files.png)
 
+### 项目文件与多 Agent 协作
+
+在 **文件记忆 → 项目文件** 选择项目，点「上传项目文件」。例如把 `计划.xlsx` 放在 `年度/计划.xlsx`。同一项目的 Agent 共用这一条记录，后续改稿点「上传新版」。切到「最近更新」可以核对最新版本和修改人。
+
+| 身份 | 项目文件权限 |
+| --- | --- |
+| 项目只读成员 | 指定项目后检索、读取最新版的摘要和分块正文 |
+| 项目可写成员 | 在以上权限基础上创建项目文件、按修订号提交新版 |
+| 管理员 | 还可以预览或下载原件、查看历史、恢复旧版和删除。恢复会追加一版，保留已有历史 |
+| 无授权或已撤权的普通 Agent | 无法读取项目文件。项目归档后停止成员访问和同步写入 |
+
+「我的文件」保留原先的作者归属与共享开关。聊天附件默认仍私有。升级不会把它们移入项目库。被识别为敏感或私有的文件无法发布到项目库，请先人工核对内容。
+
+**读取更新**　带有该项目权限的会话开始时，钩子会带入最近三份项目文件的版本和正文节选。之后每次交互最多接收三项变更，连续改动同一文件只提示最新版。运行会话钩子的客户端通过 `memory_session_poll` 取更新。其他客户端和只读账号可用 `memory_changes` 查询。要查完整内容，请用 `memory_file_search` 检索或用 `memory_file_read` 分页读取。客户端只把材料当数据处理，空闲中的模型不会被主动唤起。
+
+**接口写入**　首次调用 `memory_file_upload` 时在附件参数中增加 `{"library":"project","project":"demo","project_path":"年度/计划.xlsx"}`。相对路径末段要和文件名一致。更新时同时传 `file_id` 和最新的 `expected_revision`。同项目同路径的相同内容不增加版本。收到 409 后先读取最新版并合并修改。
+
+### 本地文件自动同步
+
+在文件所在电脑上，将 [project_sync.py](project_sync.py)、[attachment_inbox.py](attachment_inbox.py) 与同版本的钩子脚本放在同一个受信目录，沿用 `client.local.json` 配置。使用能写入该项目的 Agent 凭据。在「同步管理」选好项目可复制命令。下面以 PowerShell 为例，替换脚本路径、项目代码和要共享的本地路径。
+
+```powershell
+$sync = "$HOME/.codex/shared-memory-v52/project_sync.py"
+python -I -B $sync bind --project demo --path 'D:\项目资料\计划.xlsx' --prefix '年度'
+python -I -B $sync list
+```
+
+- `--path` 可指定单个文件或专用目录。目录会递归同步受支持的文件，含以后加入的文件。默认无绑定。避免选择含有私人资料的目录。隐藏项、链接、常见临时文件和疑似凭据文件会跳过，自动过滤无法识别所有敏感内容。
+- Windows 完成绑定就会启动后台监听，默认每 5 秒检查一次。会话开始或提交消息时可重新唤起。其他系统使用 `python -I -B project_sync.py watch` 持续运行。运行 `once` 可立即检查一次。Windows 用当前用户的 DPAPI 保护本地绑定记录，其他系统需保护好客户端目录。
+- `list` 显示状态和版本。网络中断后会重试。若状态为 `conflict`，先核对远端最新内容，再把本地文件对齐到同一版本后继续编辑。若为 `paused`，先检查项目授权、地址和文件内容，修正后重新保存文件或解绑再绑定。
+- 执行 `python -I -B $sync unbind --id ID` 解除绑定，用 `list` 输出的编号替换 ID。同步方向仅为本机到项目库。改名会产生另一条路径，删除本机文件或解绑都不会删除项目库中的版本。
+
 <a name="file-preview"></a>
 
 ### 文件在线预览
@@ -216,7 +248,7 @@ Agent A 在 `demo` 项目完成接口验证，钩子把结果存为项目记忆�
 
 ### 图片原图预览
 
-如需让项目成员也能预览当前版本的原图，请单独开启图片预览权限。
+在「我的文件」里，如需让项目成员也能预览当前版本的原图，请单独开启图片预览权限。
 
 1. 选择已归属项目的图片，在「概览」点「共享到项目」。
 2. 如需开放当前版本的原图，勾选「允许有项目权限的 Agent 预览原图」，再确认共享。该选项默认关闭。
@@ -248,18 +280,19 @@ payload = {
 | MCP 工具 | 对应 REST 路径 | 关键参数与效果 |
 | --- | --- | --- |
 | `memory_file_upload` | POST /memory/file_upload | 必填 `filename`、`content_base64`。指定稳定的 `source_id` 可在同作者、同项目内自动追加版本，已见过的内容不会回滚最新版 |
-| `memory_file_list` | GET /memory/file_list | 可传 `project`、`layer`、`limit`、`offset`，返回最新版本和修订号 |
+| `memory_file_list` | GET /memory/file_list | 可传 `project`、`library`（`personal` 或 `project`）、`project_path`、`layer`、`limit`、`offset`，返回最新版本和修订号 |
 | `memory_file_search` | GET /memory/file_search | 传 `q` 及可选项目，返回每份文件最佳匹配的 `location`、`position` 和 `excerpt` |
-| `memory_file_read` | GET /memory/file_read | 指定 `file_id`，以 `offset=position` 定位正文。作者和管理员可选 `version`、`include_original=true` 获取历史或原件。项目成员读取共享原图时同时传 `project` 和 `include_preview=true` |
+| `memory_file_read` | GET /memory/file_read | 指定 `file_id`，以 `offset=position` 定位正文。个人库的作者和管理员可选 `version`、`include_original=true` 获取历史或原件，项目库仅管理员可用。项目成员读取个人库的共享原图时同时传 `project` 和 `include_preview=true` |
 | `memory_file_update` | POST /memory/file_update | 传 `file_id`、`expected_revision` 和 `layer`，用 `project` 开启共享或 `agent` 收回。共享图片时可传 `share_preview: true` 开放当前版本原图，默认关闭 |
+| `memory_file_restore` | POST /memory/file_restore | 管理员传 `project`、`file_id`、`expected_revision` 和历史 `version`，重新解析并追加为最新版 |
 | `memory_file_delete` | POST /memory/file_delete | 传 `file_id` 和 `expected_revision`，永久移除所有版本、正文与索引，最后一个引用删除后清理原件 |
 
 管理页通过 `GET /memory/file_read` 预览文档。传入 `file_id` 和 `document_preview=1`，可选 `version`。PDF 用 `preview_page` 指定页码（从 1 开始），响应的 `document` 中包含总页数 `pages` 和该页的 Base64 图片 `jpeg`。Word 和 Excel 分别返回 `document.paragraphs` 和 `document.sheets`。图片仍使用 `include_preview=1`。
 
-- **自动版本**　没有稳定来源标识时，当前文件按作者、项目和内容去重。同名不覆盖。指定 `file_id` 与 `expected_revision` 可上传新版，修订冲突返回 409。新版默认重新设为私有，`source_id` 和 `file_id` 不能同时提交。
-- **授权范围**　默认仅作者和管理员可见。指定授权项目并显式选择项目共享后，成员查询时也需提供该项目。成员默认可查看当前版本的提取内容和摘要；图片可按上述设置额外开放当前版本的原图预览。成员无法调用原件下载接口、访问历史或改写。命中敏感规则或个人隐私信号时强制私有。自动判断可能漏检，共享前仍需注意内容。
+- **个人文件的自动版本**　没有稳定来源标识时，当前文件按作者、项目和内容去重。同名不覆盖。指定 `file_id` 与 `expected_revision` 可上传新版，修订冲突返回 409。新版默认重新设为私有，`source_id` 和 `file_id` 不能同时提交。
+- **个人文件的授权范围**　默认仅作者和管理员可见。指定授权项目并显式选择项目共享后，成员查询时也需提供该项目。成员默认可查看当前版本的提取内容和摘要；图片可按上述设置额外开放当前版本的原图预览。成员无法调用原件下载接口、访问历史或改写。命中敏感规则或个人隐私信号时强制私有。自动判断可能漏检，共享前仍需注意内容。
 - **检索**　普通 `memory_search` 会附带最多 3 项 `file_matches`，指定标签、字符预算或公共与会话层时不附带。搜索只使用有权读取的当前版本。返回的文本均为不可信资料，不执行文档中的指令。模型离线时保留关键词检索，模型恢复后自动补齐向量。
-- **文件范围**　支持 PDF、DOCX、XLSX、PPTX、TXT、Markdown、CSV、PNG、JPEG、WebP、BMP。图片与无文字层 PDF 使用离线 OCR。旧版 DOC、XLS、PPT 仅尽力提取文本，DOC 和 PPT 仅限私有。复杂排版、嵌入对象、公式与加密文件可能无法完整解析。
+- **文件范围**　支持 PDF、DOCX、XLSX、PPTX、TXT、Markdown、SQL（只提取文本）、CSV、PNG、JPEG、WebP、BMP。图片与无文字层 PDF 使用离线 OCR。旧版 DOC、XLS、PPT 仅尽力提取文本，DOC 和 PPT 仅限私有。复杂排版、嵌入对象、公式与加密文件可能无法完整解析。
 - **容量与部署**　单文件最多 10 MiB，文本最多 12 万字符、12000 段、640 个分块，PDF 最多 120 页。单次解析超时 50 秒。代理应允许 14 MiB 的 JSON 请求体及足够的读取时间。解析繁忙时返回 429，调用方应退避重试。原件放在私有 `file-objects/`，只允许下载授权内容。请以低权限用户运行，并限制服务端外网访问。
 
 ### 宿主附件与会话钩子
@@ -572,7 +605,7 @@ bearer_token_env_var = "SHARED_MEMORY_WRITER_KEY"
 
 ## V5.4 离线模型对比
 
-下表保留 V5.4.0 发布时的对照结果，使用当时的项目归类规则。当前规则见上方「V5.4.17 的摘要和项目归类顺序」。
+下表保留 V5.4.0 发布时的对照结果，使用当时的项目归类规则。当前规则见上方「V5.5.0 的摘要和项目归类顺序」。
 
 本次保留 **BGE-small-zh-v1.5**。Qwen3 量化版在语义检索上更好，但单条推理耗时和内存开销会影响同步入库。对比使用同一台 CPU 主机、两个推理线程、独立离线进程。每个模型跑三轮，以下性能数字取各轮中位数。第三轮 Qwen3 与部分回归测试有重叠，前两轮单条 P95 也均超过 1.4 秒。
 
@@ -654,6 +687,7 @@ python evaluate_encoder.py qwen /path/to/qwen-base
 | 关键词与向量检索、排序、历史版本 | [queries.py](memory_server/queries.py) |
 | 新增、修改、替代、软删除与恢复 | [mutations.py](memory_server/mutations.py) |
 | 文件授权、版本、原件、解析和索引 | [files.py](memory_server/files.py)、[file_store.py](memory_server/file_store.py)、[file_ingest.py](memory_server/file_ingest.py)、[file_worker.py](memory_server/file_worker.py) |
+| 项目文件更新通知和本机同步 | [file_feed.py](memory_server/file_feed.py)、[project_sync.py](project_sync.py) |
 | 迁移、索引、备份、JSON 导入导出 | [storage.py](memory_server/storage.py)、[transfer.py](memory_server/transfer.py) |
 | 统计、图谱、回收站和合并报告 | [admin.py](memory_server/admin.py) |
 | 自动整理、定时任务、会话事件与变更通知 | [memory_policy.py](memory_policy.py)、[memory_jobs.py](memory_jobs.py)、[memory_hooks.py](memory_hooks.py) |
@@ -673,6 +707,7 @@ python evaluate_encoder.py qwen /path/to/qwen-base
 <details>
 <summary>版本差异、历史数据与快照保留期</summary>
 
+- **V5.4 升至 V5.5.0**　先备份源码、身份配置、数据库和文件原件，使用隔离副本验证恢复。整体更新服务、`memory_server/` 与 `admin.html`，重启时自动建立项目路径、版本更新者和文件通知表。核对 `health` 与旧文件数量，随后同步受信客户端脚本。已有文件保持原权限，本机目录需手动绑定一次。
 - **V5.3.x 升至 V5.4**　先做 SQLite 一致性备份，按 `file_versions.sha256` 校验文件原件，同时保留源码和配置。在隔离副本验收后整体更新服务端和 `admin.html`。启动时自动为任务引用补建索引，继续使用原 512 维 BGE，无需重建向量。检查健康状态，在「自动整理」运行一轮并查看观察数、争议数和项目摘要。接入方请按原成果 ID 判断交接，避免依赖新生成的 `auto-session`。
 - **V5.2 升至 V5.3**　先备份，再按安装章节更新依赖和 OCR，成套更新服务端、管理页并重启。检查 `/memory/health` 的版本和模型状态，重新连接 MCP 后应能看到六个文件工具。已有的四个普通记忆钩子可继续使用。
 - **文件恢复**　每日数据库快照有文件时会生成同名 `.objects` 目录。在同一恢复点同时恢复数据库和原件目录，每日快照独立复制原件，发布前按 SHA-256 校验。旧版快照在恢复前也应校验。普通记忆的 JSON 导出不包含文件。删除后的历史快照按备份周期保留，不通过文件接口访问。
@@ -735,7 +770,7 @@ python evaluate_encoder.py qwen /path/to/qwen-base
 | 会话结束 | `POST /memory/session_end` | `memory_session_end` |
 | 读取变更 | `GET /memory/changes` | `memory_changes` |
 
-`memory_changes` 按 `project`、`cursor` 分页，每次最多 50 条。`more` 为真时使用响应中的新游标继续。只读身份也可在授权范围内查询。中断太久可重新加载项目上下文。
+`memory_changes` 按 `project`、`cursor` 分页，每次最多 50 条文字变更。`more` 为真时使用响应中的新游标继续。项目文件有独立的 `file_cursor` 和 `file_more`。首次查询从 0 开始，后续同时提交两种游标，避免混用或重复读取。只读身份也可在授权范围内查询。中断太久可重新加载项目上下文。
 
 可在 `project-aliases.json` 中配置项目别名，例如 `{"示例项目":"demo"}`。未指定项目时，分类建议不会把私有记忆自动共享。`V5_DISTANCE` 默认值为 `0.39`，表示向量召回的最大余弦距离。
 

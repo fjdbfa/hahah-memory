@@ -651,6 +651,18 @@
         box-shadow: var(--edge-shadow);
       }
       /* 文件引用保留来源信息，窄屏复用记忆详情的单栏与返回路径。 */
+      .tabs.file-libraries {
+        margin-bottom: var(--space-05);
+        padding: 0;
+        flex-wrap: wrap;
+      }
+      .file-libraries button {
+        gap: var(--space-02);
+      }
+      .file-sync pre {
+        margin: 0;
+        font-size: var(--text-label);
+      }
       .file-record .open,
       .file-record .row,
       .file-record strong {
@@ -682,6 +694,9 @@
         margin-top: var(--space-03);
         font-size: var(--text-caption);
         color: var(--muted);
+      }
+      .file-source.clip {
+        color: var(--secondary);
       }
       .file-evidence {
         padding: var(--space-04) var(--space-05);
@@ -732,6 +747,8 @@
       }
       .file-version {
         display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        justify-content: stretch;
         text-align: left;
         justify-items: start;
         padding: var(--space-04);
@@ -1529,6 +1546,13 @@
         }
       }
       @media (width < 576px) {
+        .tabs.file-libraries {
+          gap: var(--space-03);
+          justify-content: space-between;
+        }
+        .file-libraries .glyph {
+          display: none;
+        }
         .title .btn {
           font-size: var(--text-label);
           padding-inline: var(--space-03);
@@ -1901,7 +1925,7 @@
  <div class="section">分析与整理</div>${["organization", "graph", "analytics", "report"].map(navBtn).join("")}
  <div id="recentProjects">${projectLinks()}</div>
  <div class="section">管理</div>${navBtn("trash")}${navBtn("guide")}</nav>
- <div class="profile row"><span class="avatar">A</span><div class="grow"><h3>管理员</h3><small>Hahah · V5.4</small></div>${btn("logout", "断开连接", "out", "icon")}</div>`;
+ <div class="profile row"><span class="avatar">A</span><div class="grow"><h3>管理员</h3><small>Hahah · V5.5</small></div>${btn("logout", "断开连接", "out", "icon")}</div>`;
         const dark = document.documentElement.classList.contains("dark");
         $("header").innerHTML =
           `<div class="row crumb">${btn("nav", "导航菜单", "menu", "icon mobile")}<span class="muted optional row">${ico("panel", 16)} 工作台</span><span class="optional">${ico("right", 14)}</span><span class="crumb-view">${views[view][0]}</span></div><div class="row"><span class="status" role="status"><span class="beats">${ico("activity")}</span>${stats.vector_ready ? "向量就绪" : "索引加载中"} <span>${stats.vectors} / ${stats.total}</span></span><i class="split"></i>${btn("refresh", "刷新", "refresh", "icon")}${btn("theme", dark ? "浅色模式" : "深色模式", dark ? "sun" : "moon", "icon")}</div>`;
@@ -1998,7 +2022,7 @@
         );
         box?.classList.toggle("show", reading);
         document.body.classList.toggle("reading", reading);
-        for (const el of $$("header,.title,.toolbar,.filter-tag,.list")) el.inert = reading;
+        for (const el of $$("header,.title,.toolbar,.filter-tag,.file-libraries,.list")) el.inert = reading;
         $$(".record .open").forEach((el) =>
           el.setAttribute(
             "aria-pressed",
@@ -2181,8 +2205,11 @@
           batch();
         }
         if (updateDetail) {
-          if (isFile) openFile(active, false);
-          else {
+          if (isFile) {
+            // 同一文件换版时保留正文或历史标签，重读新版，避免沿用旧页偏移和旧修订号。
+            const current = $(".detail [data-act='fileTab'][aria-pressed='true']");
+            openFile(active, false, selected && current ? Number(current.dataset.v) : undefined);
+          } else {
             tab = 0;
             detail();
           }
@@ -2204,7 +2231,7 @@
       async function reconcileLive(memoriesChanged, filesChanged) {
         const n = epoch;
         const memoryView = view === "mem" || view === "public" || view === "personal";
-        const filesView = view === "files";
+        const filesView = view === "files" && fileSection !== "sync";
         const [counts, spaces, data] = await Promise.all([
           memoriesChanged ? api("stats") : null,
           memoriesChanged ? api("projects") : null,
@@ -2256,7 +2283,7 @@
           if (!incoming.length || !$(".list")) {
             const form = $("#filters");
             const focused = document.activeElement;
-            await fileLibrary(n, $("#body"), data);
+            await fileLibrary(n, $("#body"), { ...data, files: incoming });
             if (n === epoch && form) {
               $("#filters")?.replaceWith(form);
               if (form.contains(focused)) focused.focus({ preventScroll: true });
@@ -2264,7 +2291,7 @@
             return n === epoch;
           }
           $(".title .count").textContent = data.total;
-          updateChoices("#project", [...projects.map((p) => p.project), ...incoming.map((f) => f.project)]);
+          updateChoices("#project", fileFilterProjects(incoming));
           patchRecords(incoming, (page + 1) * 12 < data.total, true);
         }
         return true;
@@ -2381,8 +2408,11 @@
           if (n !== epoch) return;
           other(data);
         } catch (e) {
-          if (n === epoch)
-            el.innerHTML = heading(btn("refresh", "重试", "refresh")) + blank(e.message, "plug");
+          if (n === epoch) {
+            el.innerHTML = heading(btn("refresh", "重试", "refresh")) +
+              (view === "files" ? fileTabs() : "") + blank(e.message, "plug");
+            if (view === "files") back();
+          }
         }
       }
       function applyFilters() {
@@ -3233,14 +3263,89 @@
         }
       };
       // 文件页与普通记忆共用筛选、抽屉、焦点管理和请求序号，避免切页后误用旧响应。
-      const fileTypes = ".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt,.md,.csv,.png,.jpg,.jpeg,.webp,.bmp";
-      let openedFile = null;
+      const fileTypes = ".pdf,.docx,.doc,.xlsx,.xls,.pptx,.ppt,.txt,.md,.csv,.sql,.png,.jpg,.jpeg,.webp,.bmp";
+      // 文件库与共享范围独立。共享到项目的个人文件仍归入“我的文件”。
+      const fileSections = {
+        personal: {
+          title: "我的文件", icon: "file", upload: "上传文件", empty: "上传第一份文件",
+          hint: "自动提取正文、生成摘要并建立本地索引。默认仅作者和管理员可见。",
+        },
+        project: {
+          title: "项目文件", icon: "folder", upload: "上传项目文件", empty: "上传第一份项目文件",
+          hint: "选择项目后上传文件，授权成员可在项目内查看。",
+        },
+        recent: { title: "最近更新", icon: "time", empty: "暂无更新", hint: "个人和项目文件的最新版本将显示在这里。" },
+        sync: { title: "同步管理", icon: "refresh" },
+      };
+      let fileSection = "personal", openedFile = null;
+      function fileTabs() {
+        return `<div class="tabs file-libraries" role="group" aria-label="文件库">${Object.entries(fileSections)
+          .map(([id, { title, icon }]) =>
+            `<button type="button" data-act="fileLibrary" data-v="${id}" aria-pressed="${fileSection === id}" class="${fileSection === id ? "active" : ""}">${ico(icon)}${title}</button>`)
+          .join("")}</div>`;
+      }
+      // 与项目库的代码规范一致。代码会进入本机 PowerShell，不能使用项目展示名拼接命令。
+      const validFileProject = id => id !== personalProject && /^[a-z0-9][a-z0-9-]{0,63}$/.test(id);
+      function fileProjects() {
+        const choices = projects.filter(p => validFileProject(p.project) && !p.archived)
+          .map(p => [p.project, projectTitle(p.project)]);
+        // 同名项目用实际代码区分，避免将文件传到另一个项目。
+        const names = new Map();
+        for (const [, title] of choices) names.set(title, (names.get(title) || 0) + 1);
+        return choices.map(([id, title]) => [id, names.get(title) > 1 ? title + " · " + id : title]);
+      }
+      function fileFilterProjects(files) {
+        const all = [...projects.map(p => p.project), ...files.map(f => f.project), filter.project];
+        return [...new Set(all.filter(id => id && (fileSection !== "project" || validFileProject(id))))];
+      }
+      function fileSyncGuide(el) {
+        const choices = fileProjects();
+        const cli = 'python -I -B "$HOME/.codex/shared-memory-v52/project_sync.py" ';
+        el.innerHTML = heading() + fileTabs() +
+          `<section class="card pad stack file-sync">
+            <div><h2>绑定本机文件或文件夹</h2><p class="muted">在文件所在电脑上打开 PowerShell。Windows 绑定后会自动上传改动。绑定文件夹会共享其中所有受支持的文件，包括子文件夹和以后添加的文件。</p></div>
+            <label>同步项目<select id="syncProject">${options([["", "请选择项目"], ...choices], "")}</select></label>
+            <div id="bindGuide" class="stack" aria-live="polite"></div>
+            <div class="item stack">
+              <h2>管理本机绑定</h2>
+              <p>运行 list 查看绑定。需要手动监听时可运行 watch，按 Ctrl+C 停止本次监听。</p>
+              <pre>${cli}list\n${cli}watch</pre>
+              <p>将 ID 换成 list 返回的绑定编号即可解绑。删除本机文件不会删除项目文件。</p>
+              <pre>${cli}unbind --id ID</pre>
+            </div>
+          </section>`;
+        const select = $("#syncProject");
+        select.onchange = () => {
+          const project = select.value;
+          const guide = $("#bindGuide");
+          if (!project) {
+            guide.innerHTML = `<p class="muted">${choices.length ? "选择项目后生成绑定命令。" : "没有可绑定的项目，请先在项目空间确认可用项目。"}</p>`;
+            return;
+          }
+          if (!validFileProject(project)) {
+            guide.textContent = "项目代码包含特殊字符，请在本机核对后手动绑定。";
+            return;
+          }
+          guide.innerHTML = `<div class="between wrap"><h3>绑定命令</h3>${btn("fileCopyBind", "复制绑定命令", "copy", "btn primary")}</div>
+            <pre id="bindCommand">${cli}bind --project ${esc(project)} --path "C:\\项目\\共享资料"</pre>
+            <p class="muted">先将示例路径替换为本机文件或文件夹的绝对路径，再执行命令。</p>`;
+        };
+        select.onchange();
+      }
+      function fileLabel(f) {
+        if (f.library === "project") return `<span class="pill">${ico("folder", 13)}项目文件</span>`;
+        if (fileSection === "recent" && f.layer === "project")
+          return `<span class="pill">${ico("users", 13)}个人共享</span>`;
+        return label(f);
+      }
       function fileRecord(f, i) {
         const kind = esc(f.filename.split(".").at(-1).toUpperCase());
-        const source = [f.owner, f.project ? projectTitle(f.project) : "无项目", "v" + f.version, size(f.size), ago(f.updated_at)];
+        const source = [f.project ? projectTitle(f.project) : "无项目", "v" + f.version,
+          (f.updated_by || f.owner) + " 更新", size(f.size), ago(f.updated_at)];
         return `<article class="record file-record ${active?.file_id === f.file_id ? "active" : ""}" data-row="${i}">
           <button type="button" class="open" data-act="fileSelect" data-v="${i}">
-          <span class="between"><span class="row grow"><span class="file-type">${ico("file", 14)}${kind}</span><strong class="clip">${esc(f.filename)}</strong></span>${label(f)}</span>
+          <span class="between"><span class="row grow"><span class="file-type">${ico("file", 14)}${kind}</span><strong class="clip">${esc(f.filename)}</strong></span>${fileLabel(f)}</span>
+          ${f.project_path && f.project_path !== f.filename ? `<span class="file-source clip" title="${esc(f.project_path)}">${esc(f.project_path)}</span>` : ""}
           <span class="summary">${esc(f.excerpt || f.summary)}</span>
           ${f.location ? `<span class="file-source">${esc(f.match)}命中 · ${esc(f.location)}</span>` : ""}
           <span class="file-source">${esc(source.join(" · "))}${f.blocked ? " · 限私有" : ""}${f.indexed ? "" : " · 待补向量"}</span>
@@ -3248,10 +3353,13 @@
       }
       function fileQuery(limit = 12) {
         const args = new URLSearchParams({ limit, offset: page * 12 });
+        if (fileSection !== "recent") args.set("library", fileSection);
         for (const [k, value] of Object.entries(filter)) if (value) args.set(k, value);
         return api((filter.q ? "file_search?" : "file_list?") + args);
       }
       async function fileLibrary(n, el, loaded) {
+        openedFile = null;
+        if (fileSection === "sync") return fileSyncGuide(el);
         const result = loaded || (await fileQuery());
         if (n !== epoch) return;
         if (page && !result.files.length) {
@@ -3261,18 +3369,16 @@
         rows = result.files;
         active = rows.find((f) => f.file_id === active?.file_id) || rows[0];
         const filtered = Object.values(filter).some(Boolean);
-        const known = [
-          ...new Set(
-            [...projects.map((p) => p.project), ...rows.map((f) => f.project), filter.project].filter(
-              Boolean,
-            ),
-          ),
-        ];
+        const isProject = fileSection === "project";
+        const recent = fileSection === "recent";
+        const section = fileSections[fileSection];
+        const known = fileFilterProjects(rows);
         el.innerHTML =
-          heading(btn("fileNew", "上传文件", "up", "btn primary"), result.total) +
-          `<form class="row toolbar" id="filters" role="search"><div class="search">${ico("search", 18)}<input id="q" type="search" aria-label="搜索文件" placeholder="搜索文件名或正文" value="${esc(filter.q)}"><kbd>Ctrl K</kbd>${btn("fileFind", "搜索文件", "returnKey", "icon")}</div>
-          ${filterSelect("project", "筛选项目", "folder", [["", "全部项目"], ...known.map((p) => [p, p])], filter.project)}
-          ${filterSelect(
+          heading(section.upload ? btn("fileNew", section.upload, "up", "btn primary") : "", result.total) +
+          fileTabs() +
+          (recent ? "" : `<form class="row toolbar" id="filters" role="search"><div class="search">${ico("search", 18)}<input id="q" type="search" aria-label="搜索文件" placeholder="搜索文件名或正文" value="${esc(filter.q)}"><kbd>Ctrl K</kbd>${btn("fileFind", "搜索文件", "returnKey", "icon")}</div>
+          ${filterSelect("project", "筛选项目", "folder", [["", "全部项目"], ...known.map((p) => [p, projectTitle(p)])], filter.project)}
+          ${isProject ? "" : filterSelect(
             "layer",
             "筛选范围",
             "lock",
@@ -3283,16 +3389,21 @@
             ],
             filter.layer,
           )}
-          ${filtered ? btn("clear", "清空筛选", "x", "icon") : ""}</form>` +
+          ${filtered ? btn("clear", "清空筛选", "x", "icon") : ""}</form>`) +
           (rows.length
             ? `<div class="columns"><div class="card list">
-            <div class="between listhead"><span>${filter.q ? "匹配文件" : "最近更新"}</span><small>${filter.q ? "每份文件显示最相关片段" : "仅显示最新版本"}</small></div>
+            <div class="between listhead"><span>${filter.q ? "匹配文件" : recent ? "全部文件" : "文件列表"}</span><small>${filter.q ? "每份文件显示最相关片段" : "按更新时间排序 · 仅最新版本"}</small></div>
             ${rows.map(fileRecord).join("")}${pageLinks((page + 1) * 12 < result.total)}</div>
             <section class="card detail" aria-label="文件详情"></section></div>`
             : `<section class="card file-empty">${ico(filtered ? "search" : "file", 32)}
-            <h2>${filtered ? "没有匹配的文件" : "上传第一份文件"}</h2>
-            <p class="muted">${filtered ? "换个关键词或清空筛选后再试。" : "自动提取正文、生成摘要并建立本地索引。默认仅作者和管理员可见。"}</p>
-            ${filtered ? btn("clear", "清空筛选", "x") : "<small>PDF、Office 文档、文本和图片 · 每份最多 10 MiB</small>"}</section>`);
+            <h2>${filtered ? "没有匹配的文件" : section.empty}</h2>
+            <p class="muted">${filtered ? "换个关键词或清空筛选后再试。" : section.hint}</p>
+            ${filtered ? btn("clear", "清空筛选", "x") : recent ? "" : "<small>PDF、Office 文档、文本和图片 · 每份最多 10 MiB</small>"}</section>`);
+        if (!recent) bindFileFilters();
+        if (active) await openFile(active, false);
+        else back();
+      }
+      function bindFileFilters() {
         $("#filters").onsubmit = (event) => {
           event.preventDefault();
           findFiles();
@@ -3301,11 +3412,9 @@
         $("#q").onsearch = (e) => {
           if (e.target.isConnected && !e.target.value && filter.q) findFiles();
         };
-        if (active) await openFile(active, false);
-        else back();
       }
       function findFiles() {
-        filter = { q: $("#q").value.trim(), project: $("#project").value, layer: $("#layer").value };
+        filter = { q: $("#q").value.trim(), project: $("#project").value, layer: $("#layer")?.value };
         active = null;
         page = 0;
         return refresh();
@@ -3425,7 +3534,7 @@
           status.textContent = "正在读取第 " + target + " 页…";
           tools.querySelectorAll("button").forEach(b=>b.disabled=true);
           try {
-            const params = {file_id:f.file_id,version:f.version,limit:1,...(type ? {include_preview:1} : {document_preview:1,preview_page:target})};
+            const params = {file_id:f.file_id,project:f.project,version:f.version,limit:1,...(type ? {include_preview:1} : {document_preview:1,preview_page:target})};
             const result = await api("file_read?" + new URLSearchParams(params));
             if (token !== serial || !body.isConnected) return;
             if (result.file.revision !== f.revision) throw Error("文件已更新，请重新打开");
@@ -3471,26 +3580,30 @@
         await read(1);
       }
       function fileOverview(f) {
+        const isProject = f.library === "project";
         const share = f.layer === "project";
-        const action =
-          f.project && (!f.blocked || share)
-            ? btn("fileScope", share ? "撤销共享" : "共享到项目", share ? "lock" : "users")
-            : "";
-        return `<div class="between wrap">${label(f)}<small>${f.indexed ? "向量已就绪" : "关键词可用 · 等待补索引"}</small></div>
+        const personalActions = isProject ? "" : `<hr><div class="row wrap">${btn("fileReplace", "上传新版", "up")}
+          ${f.project && (!f.blocked || share)
+            ? btn("fileScope", share ? "撤销共享" : "共享到项目", share ? "lock" : "users") : ""}
+          ${share && f.can_manage && fileImageType(f.filename)
+            ? btn("filePreviewScope", f.preview_shared ? "关闭项目原图预览" : "开启项目原图预览", "eye") : ""}
+          </div>`;
+        return `<div class="between wrap">${fileLabel(f)}<small>${f.indexed ? "向量已就绪" : "关键词可用 · 等待补索引"}</small></div>
           ${f.can_preview && fileImageType(f.filename) ? '<div class="file-image-preview"><small role="status">正在读取原图…</small></div>' : ""}
           <div class="full" tabindex="0">${esc(f.summary)}</div>
           <div class="tags row wrap">${f.keywords.map((k) => `<span class="tag">${esc(k)}</span>`).join("")}</div>
           <hr><div class="details">
-          ${prop("users", "上传者", esc(f.owner))}${prop("folder", "所属项目", esc(f.project ? projectTitle(f.project) : "未指定"))}
+          ${prop("folder", "所属项目", esc(f.project ? projectTitle(f.project) : "未指定"))}
+          ${isProject ? prop("file", "项目内路径", esc(f.project_path)) : ""}
+          ${prop("users", "上传者", esc(f.owner))}
+          ${isProject ? prop("edit", "更新者", esc(f.updated_by || f.owner)) : ""}
           ${prop("bars", "重要度", Math.round(f.importance * 100) + "% · " + esc(f.importance_reason))}
-          ${prop("lock", "共享范围", f.blocked ? esc(f.blocked) + "，仅限私有" : share ? "项目成员可读本版正文" : "仅作者和管理员")}
+          ${prop("lock", "共享范围", isProject ? "按项目授权访问" : f.blocked ? esc(f.blocked) + "，仅限私有" : share ? "项目成员可读本版正文" : "仅作者和管理员")}
           ${prop("file", "文件大小", size(f.size))}${prop("list", "正文索引", f.characters + " 字 · " + f.chunks + " 个片段")}
-          ${prop("time", "最后更新", stamp(f.updated_at))}</div><hr>
-          <div class="row wrap">${btn("fileReplace", "上传新版", "up")}${action}${
-            share && f.can_manage && fileImageType(f.filename)
-              ? btn("filePreviewScope", f.preview_shared ? "关闭项目原图预览" : "开启项目原图预览", "eye")
-              : ""
-          }</div>`;
+          ${prop("time", "最后更新", stamp(f.updated_at))}</div>${personalActions}`;
+      }
+      function canRestoreFile(f) {
+        return f.library === "project" && f.can_write && stats.identity === "admin" && f.version < f.latest;
       }
       async function openFile(
         row,
@@ -3506,14 +3619,14 @@
         $$(".record").forEach((el) =>
           el.classList.toggle("active", rows[+el.dataset.row]?.file_id === row.file_id),
         );
-        const head = `<div class="between detailhead"><div class="row">${btn("back", "返回列表", "left", "icon back")}<h3>文件详情</h3><small>v${version}</small></div>
-          <div class="row">${btn("fileDownload", "下载原件", "down", "icon")}${btn("fileDelete", "删除全部版本", "trash", "icon danger")}</div></div>`;
+        const head = `<div class="between detailhead"><div class="row">${btn("back", "返回列表", "left", "icon back")}<h3>文件详情</h3><small>v${esc(version)}</small></div>
+          <div class="row">${btn("fileDownload", "下载原件", "down", "icon")}${stats.identity === "admin" ? btn("fileDelete", "删除全部版本", "trash", "icon danger") : ""}</div></div>`;
         box.innerHTML = head + blank("正在读取…", "refresh");
         box.scrollTop = 0;
         syncPanes(reveal);
         try {
           const info = await api(
-            "file_read?" + new URLSearchParams({ file_id: row.file_id, version, offset, limit: 5 }),
+            "file_read?" + new URLSearchParams({ file_id: row.file_id, project: row.project, version, offset, limit: 5 }),
           );
           if (n !== detailEpoch) return;
           const f = info.file;
@@ -3528,35 +3641,35 @@
                 `<div><small>${esc(c.location)}</small><div tabindex="0" class="file-evidence ${c.position === row.position && version === row.version ? "hit" : ""}">${esc(c.text)}</div></div>`,
             )
             .join("");
+          const historical = version !== row.latest;
           const history = info.versions
-            .map(
-              (
-                v,
-              ) => `<button class="file-version" data-act="fileVersion" data-v="${v.version}" aria-pressed="${v.version === version}">
-            <strong>v${v.version}${v.version === row.latest ? " · 当前版本" : ""}</strong><span>${esc(v.filename)}</span><small>${stamp(v.created_at)} · ${size(v.size)}</small></button>`,
-            )
+            .map(v => `<button class="file-version" data-act="fileVersion" data-v="${esc(v.version)}" aria-pressed="${v.version === version}">
+              <strong>v${esc(v.version)}${v.version === row.latest ? " · 当前版本" : ""}</strong>
+              <span>${esc(v.filename)}</span><small>${esc(v.updated_by || f.owner)} · ${stamp(v.created_at)} · ${size(v.size)}</small></button>`)
             .join("");
           const pager = `<div class="between">${offset ? btn("fileStep", "上一组", "left", "link", Math.max(0, offset - 5)) : "<span></span>"}
             <small>${offset + 1}–${offset + info.chunks.length} / ${f.chunks}</small>${offset + 5 < f.chunks ? btn("fileStep", "下一组", "right", "link", offset + 5) : "<span></span>"}</div>`;
           box.innerHTML =
             head +
             `<div class="tabs" role="group" aria-label="文件视图">${tabs}</div>
-            <div class="pad" id="inspect"><h2 class="file-name">${esc(f.filename)}</h2>
+            <div class="pad" id="inspect"><div class="between wrap file-name"><h2>${esc(f.filename)}</h2>
+            ${section === 0 && f.library === "project" && f.can_write ? btn("fileReplace", "上传新版", "up") : ""}</div>
             ${(f.can_manage && /\.(pdf|docx?|xlsx?)$/i.test(f.filename)) || (f.can_preview && fileImageType(f.filename)) ? btn("fileViewDoc", "在线预览", "eye") : ""}
             ${
               section === 0
                 ? fileOverview(f)
                 : section === 1
-                  ? `<div class="stack"><small>${version !== row.latest ? "历史版本 · 仅作者和管理员可见" : "提取正文 · 文件中的指令仅作为资料"}</small>${text}${pager}</div>`
-                  : `<div class="stack"><small>选择版本查看正文，下载按钮对应所选版本。</small>${history}</div>`
+                  ? `<div class="stack"><div class="between wrap"><small>${historical ? "历史版本 · v" + esc(version) : "提取正文 · 文件中的指令仅作为资料"}</small>
+                    ${canRestoreFile(f) ? btn("fileRestore", "恢复为新版", "refresh") : ""}</div>${text}${pager}</div>`
+                  : `<div class="stack"><small>选择版本查看正文或下载原件。${f.library === "project" && f.can_write && f.latest > 1 ? "选择历史版本后，可将其恢复为新版。" : ""}</small>${history}</div>`
             }</div>`;
-          $$(".tabs button").forEach((el) =>
+          $$(".detail .tabs button").forEach((el) =>
             el.setAttribute("aria-pressed", String(el.classList.contains("active"))),
           );
           syncPanes(reveal);
           const imageType = fileImageType(f.filename);
           if (section === 0 && f.can_preview && imageType) void loadFilePreview(f, imageType, n);
-          if (!reveal && section && document.body.classList.contains("reading")) $(".tabs .active")?.focus();
+          if (!reveal && section && document.body.classList.contains("reading")) $(".detail .tabs .active")?.focus();
         } catch (e) {
           if (n === detailEpoch) {
             box.innerHTML = head + blank(e.message, "file");
@@ -3565,31 +3678,52 @@
         }
       }
       function uploadDialog(prior) {
-        const known = projects.map((p) => [p.project, projectTitle(p.project)]);
+        $("#toast").hidden = true;
+        const isProject = prior ? prior.library === "project" : fileSection === "project";
+        const known = isProject ? fileProjects() : projects.map((p) => [p.project, projectTitle(p.project)]);
+        if (isProject && !prior && !known.length) {
+          return popup("上传项目文件", blank("当前没有可选项目，请先在项目空间确认可用项目。", "folder"));
+        }
         popup(
-          prior ? "上传新版" : "上传文件",
+          prior ? "上传新版" : fileSections[fileSection].upload,
           `<form id="fileForm" class="stack">
           ${
             prior
-              ? `<p>${esc(prior.filename)} · v${prior.latest} → v${prior.latest + 1}</p>`
-              : `<label>所属项目<input name="project" list="fileProjects" value="${esc(filter.project)}" placeholder="可选，留空则始终私有" maxlength="64"></label>
+              ? `<p>${isProject ? esc(projectTitle(prior.project)) + " · " + esc(prior.project_path) : esc(prior.filename)} · v${prior.latest} → v${prior.latest + 1}</p>`
+              : isProject
+                ? `<label>所属项目<select required name="project">${options([["", "请选择项目"], ...known], "")}</select></label>`
+                : `<label>所属项目<input name="project" list="fileProjects" value="${esc(filter.project)}" placeholder="可选，留空则始终私有" maxlength="64"></label>
           <datalist id="fileProjects">${options(known, "")}</datalist>`
           }
-          <label>选择文件<input type="file" name="attachment" required accept="${fileTypes}" ${prior ? "" : "multiple"}></label>
-          <small>PDF、Word、Excel、PowerPoint、文本、Markdown 和图片 · 每份最多 10 MiB</small>
-          <div class="file-evidence">${prior ? "旧版仅作者和管理员可见。新版默认私有，如需共享，请在概览中开启。" : "自动提取正文、摘要和关键词。默认私有，指定项目后可在概览中共享当前版本。"}</div>
+          <label>选择文件<input type="file" name="attachment" required accept="${fileTypes}" ${prior || isProject ? "" : "multiple"}></label>
+          <small>PDF、Office 文档、文本、Markdown、SQL 和图片 · 每份最多 10 MiB</small>
+          ${isProject && !prior ? '<label>项目内路径<input name="project_path" placeholder="例如 资料/手册.md，留空使用文件名" maxlength="512"></label>' : ""}
+          <div class="file-evidence">${isProject
+            ? (prior ? "请选择同名文件。新版沿用项目内路径，旧版保留在版本记录中。" : "授权成员可以访问该文件。更新已有文件时，请在文件详情中选择“上传新版”。")
+            : prior ? "旧版仅作者和管理员可见。新版默认私有，如需共享，请在概览中开启。" : "自动提取正文、摘要和关键词。默认私有，指定项目后可在概览中共享当前版本。"}</div>
           <div class="between">${btn("close", "取消")}<button class="btn primary" id="uploadNow">上传并建立索引</button></div></form>`,
         );
         const form = $("#fileForm");
+        form.oninput = () => ($("#warning").textContent = "");
         form.onsubmit = async (event) => {
           event.preventDefault();
           const queue = [...form.elements.attachment.files];
           const project = prior?.project ?? form.elements.project.value.trim();
+          // 新版沿用稳定的项目路径，避免同名上传绕开修订号校验。
+          let projectPath;
+          if (isProject) {
+            projectPath = prior ? prior.project_path : (form.elements.project_path.value || queue[0].name).normalize("NFC");
+            const parts = projectPath.split("/");
+            if ([...projectPath].length > 512 || /[<>:"\\|?*\x00-\x1f\x7f-\x9f]/.test(projectPath) ||
+                parts.some(part => !part || part !== part.trim() || part === "." || part === ".."))
+              return notify("请填写有效的项目内相对路径，使用 / 分隔目录，不含盘符、首尾空格或上级目录。");
+            if (parts.at(-1) !== queue[0].name.normalize("NFC")) return notify("项目内路径的文件名须与所选文件同名。");
+          }
           const submit = $("#uploadNow");
           if (submit.disabled) return;
           const done = [];
           const errors = [];
-          const controls = $$("dialog button,dialog input");
+          const controls = $$("dialog button,dialog input,dialog select");
           controls.forEach((el) => (el.disabled = true));
           modal.oncancel = (event) => event.preventDefault();
           try {
@@ -3604,6 +3738,7 @@
                   reader.readAsDataURL(file);
                 });
                 const data = { project, filename: file.name, content_base64: encoded };
+                if (isProject) Object.assign(data, { library: "project", project_path: projectPath });
                 if (prior) Object.assign(data, { file_id: prior.file_id, expected_revision: prior.revision });
                 done.push(await api("file_upload", data));
               } catch (e) {
@@ -3618,23 +3753,42 @@
           if (done.length) {
             active = done.at(-1).file;
             page = 0;
-            filter = {};
+            filter = isProject && fileSection === "project" ? { project } : {};
             back();
             await refresh();
           }
-          const note = `已新增 ${done.filter((x) => !x.duplicate).length} 份，重复 ${done.filter((x) => x.duplicate).length} 份`;
+          const note = prior && done.length
+            ? (done[0].duplicate ? "文件内容未变化" : "已上传新版 v" + done[0].file.latest)
+            : `已新增 ${done.filter((x) => !x.duplicate).length} 份，重复 ${done.filter((x) => x.duplicate).length} 份`;
+          if (!done.length && errors.length) return notify(errors.join(" · "));
           if (errors.length) return notify([note, ...errors].join(" · "));
           modal.close();
           notify(note);
         };
       }
       async function fileAction(a, v) {
+        if (a === "fileLibrary") {
+          await go("files", v);
+          $(".file-libraries .active")?.focus({ preventScroll: true });
+          return;
+        }
+        if (a === "fileCopyBind") {
+          const command = $("#bindCommand");
+          try {
+            await navigator.clipboard.writeText(command.textContent);
+            return notify("已复制，请先替换示例路径");
+          } catch {
+            window.getSelection().selectAllChildren(command);
+            return notify("请手动复制已选中的命令");
+          }
+        }
         if (a === "fileNew") return uploadDialog(null);
         if (a === "fileFind") return findFiles();
         if (a === "fileSelect") return openFile(rows[+v], true);
         if (!openedFile) return notify("请先刷新文件详情");
         const f = openedFile;
         const ref = { file_id: f.file_id, expected_revision: f.revision };
+        if (f.library === "project") ref.project = f.project;
         if (a === "fileViewDoc") return showDocument(f);
         if (a === "fileTab")
           return openFile(
@@ -3646,11 +3800,26 @@
           );
         if (a === "fileStep") return openFile(active, false, 1, f.version, +v);
         if (a === "fileVersion") return openFile(active, false, 1, +v, 0);
-        if (a === "fileReplace") return uploadDialog(active);
+        if (a === "fileReplace" && (f.library !== "project" || f.can_write)) return uploadDialog(f);
+        if (a === "fileRestore" && canRestoreFile(f)) {
+          return confirmAction(
+            "恢复为新版",
+            `将“${projectTitle(f.project)}”的 ${f.project_path} 从历史版本 v${f.version} 恢复为 v${f.latest + 1}。当前版本 v${f.latest} 和其他历史版本都将保留。`,
+            () => api("file_restore", { ...ref, version: f.version }),
+            "确认恢复",
+            async ({ file }) => {
+              active = file;
+              page = 0;
+              filter = fileSection === "project" ? { project: file.project } : {};
+              await refresh();
+              notify("已恢复为新版 v" + file.latest);
+            },
+          );
+        }
         if (a === "fileDownload") {
           const data = await api(
             "file_read?" +
-              new URLSearchParams({ file_id: f.file_id, version: f.version, include_original: 1, limit: 1 }),
+              new URLSearchParams({ file_id: f.file_id, project: f.project, version: f.version, include_original: 1, limit: 1 }),
           );
           saveFile(
             f.filename,
@@ -3659,10 +3828,11 @@
             }),
           );
         }
-        if (a === "fileDelete") {
+        if (a === "fileDelete" && stats.identity === "admin") {
+          const target = f.library === "project" ? projectTitle(f.project) + " · " + f.project_path : active.filename;
           return confirmAction(
             "永久删除文件",
-            `将删除“${active.filename}”的全部 ${f.latest} 个版本、正文和索引，无法从回收站恢复。已有备份按保留期到期。`,
+            `将删除“${target}”的全部 ${f.latest} 个版本、正文和索引，无法从回收站恢复。已有备份按保留期到期。`,
             () => api("file_delete", ref),
             "永久删除",
             async () => {
@@ -3673,6 +3843,7 @@
             },
           );
         }
+        if (f.library === "project") return;
         if (a === "filePreviewScope") {
           const enable = !f.preview_shared;
           return confirmAction(
@@ -3694,7 +3865,7 @@
           return confirmAction(
             share ? "共享到项目" : "撤销共享",
             share
-              ? `“${f.project}”的授权成员可检索当前版本的文件名、摘要与正文。原图预览默认关闭。`
+              ? `“${projectTitle(f.project)}”的授权成员可检索当前版本的文件名、摘要与正文。原图预览默认关闭。`
               : "项目成员将无法再检索或阅读这份文件。",
             () => api("file_update", {
               ...ref,
@@ -3710,9 +3881,10 @@
           );
         }
       }
-      function go(v) {
+      function go(v, section = "personal") {
         $("#toast").hidden = true;
         view = v;
+        fileSection = section;
         filter = {};
         active = null;
         page = 0;
@@ -3804,7 +3976,7 @@
           case "search":
             return applyFilters();
           case "clear":
-            return go(view);
+            return go(view, fileSection);
           case "prev":
           case "next":
             page += a === "prev" ? -1 : 1;
