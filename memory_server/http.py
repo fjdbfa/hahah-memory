@@ -32,6 +32,7 @@ POST = {
     "file_upload",
     "file_update",
     "file_delete",
+    "file_restore",
     "session_start",
     "session_poll",
     "task_complete",

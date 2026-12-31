@@ -22,6 +22,7 @@ FORMATS = frozenset(
     [
         "txt",
         "md",
+        "sql",
         "csv",
         "pdf",
         "doc",

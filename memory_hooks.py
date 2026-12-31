@@ -127,14 +127,17 @@ def recent(c: sqlite3.Connection, project: str) -> list:
     ]
 
 
-def open_session(c, sid, actor, project, context, start):
+def open_session(c, sid, actor, project, context, start, file_page):
     """开始或恢复时取一致快照，后续只有收到变更才重新加载上下文。"""
     with c:
         c.execute("BEGIN IMMEDIATE")
-        row = c.execute("SELECT cursor,closed FROM hook_session WHERE sid=?", (sid,)).fetchone()
+        row = c.execute("SELECT cursor,closed,file_cursor FROM hook_session WHERE sid=?", (sid,)).fetchone()
         head = latest(c, project)
-        refresh = start or not row or row["closed"] or head != row["cursor"]
+        opening = start or not row or row["closed"]
+        updates = file_page(None if opening else row["file_cursor"])
+        refresh = opening or head != row["cursor"] or bool(updates["project_files"])
         out = context() if refresh else {"ok": True}
+        out.update(updates)
         # 增量过多时逐页推进，避免一次提示词提交跳过尚未消费的通知。
         if row and row["cursor"] <= head:
             page = changes(c, project, row["cursor"], limit=5)
@@ -146,10 +149,10 @@ def open_session(c, sid, actor, project, context, start):
         out["cursor"] = head
         out["refreshed"] = bool(refresh)
         c.execute(
-            """INSERT INTO hook_session(sid,actor,project,touched,cursor)
-          VALUES(?,?,?,unixepoch(),?) ON CONFLICT(sid) DO UPDATE SET
-          touched=unixepoch(),cursor=excluded.cursor,closed=0""",
-            (sid, actor, project, head),
+            """INSERT INTO hook_session(sid,actor,project,touched,cursor,file_cursor)
+          VALUES(?,?,?,unixepoch(),?,?) ON CONFLICT(sid) DO UPDATE SET
+          touched=unixepoch(),cursor=excluded.cursor,file_cursor=excluded.file_cursor,closed=0""",
+            (sid, actor, project, head, updates["file_cursor"]),
         )
         return out
 
@@ -319,6 +322,7 @@ def sweep(c, close_session, sinks):
     cutoff = int(time.time()) - RETAIN_SECONDS
     with c:
         c.execute("DELETE FROM hook_session WHERE closed=1 AND touched<?", (cutoff,))
+        c.execute("DELETE FROM project_file_event WHERE kind='deleted' AND created<?", (cutoff,))
         floor = min(
             (
                 c.execute("SELECT cursor FROM hook_sink WHERE target=?", (key,)).fetchone()[0]

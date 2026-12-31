@@ -41,6 +41,10 @@ class OrganizerTest(unittest.TestCase):
         """)
         jobs.initialize(self.c)
         service.hooks.initialize(self.c)
+        # context 同时返回项目文件节选，夹具按服务端的迁移顺序初始化关联表。
+        service.file_store.initialize(self.c)
+        service.project_spaces.initialize(self.c)
+        service.file_feed.initialize(self.c)
         self.author = service.Principal("a", {"role": "writer", "projects": ["demo"]})
         self.admin = service.Principal("admin", {"role": "admin"})
 
@@ -226,6 +230,7 @@ class OrganizerTest(unittest.TestCase):
             with self.assertRaises(service.Problem):
                 service.dispatch(self.author, op, {})
         context = service.dispatch(self.author, "context", {"project": "demo"})
+        self.assertEqual(context["project_files"], [])
         self.assertEqual([x["id"] for x in context["project_summary"]], [1])
         self.assertEqual(context["memories"][0]["auto_tags"], ["sql"])
         self.assertEqual(policy.normalize_tags(" SQL,sql,  Dev "), "sql,dev")

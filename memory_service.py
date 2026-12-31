@@ -20,6 +20,7 @@ from memory_server import (
     VERSION,
     access,
     admin,
+    file_feed,
     file_store,
     files,
     queries,
@@ -86,6 +87,7 @@ def migrate():
     with closing(db()) as c:
         file_store.initialize(c)
         project_spaces.initialize(c)
+        file_feed.initialize(c)
         c.execute("""CREATE TABLE IF NOT EXISTS desktop_project_names (
             project TEXT NOT NULL, owner TEXT NOT NULL, label TEXT NOT NULL,
             PRIMARY KEY (project, owner)
@@ -277,7 +279,9 @@ def lifecycle(c, user, op, d):
     project = user.normalize_project(d.get("project"))
     require(project and user.allowed(project), "需要授权的项目", 403)
     if op == "changes":
-        return hooks.changes(c, project, int(d.get("cursor", 0)))
+        result = hooks.changes(c, project, int(d.get("cursor", 0)))
+        result.update(file_feed.page(c, user, project, int(d.get("file_cursor", 0))))
+        return result
     require(not user.reader, "只读凭据不能运行会话钩子", 403)
     sid = hooks.fingerprint(user.name, project, hooks.identifier(d.get("session_id")))
 
@@ -293,7 +297,8 @@ def lifecycle(c, user, op, d):
         return listing(c, user, {"project": project, "layer": layer, "limit": 6}, True)
 
     if op in ("session_start", "session_poll"):
-        return hooks.open_session(c, sid, user.name, project, context, op == "session_start")
+        return hooks.open_session(c, sid, user.name, project, context, op == "session_start",
+                                  lambda cursor: file_feed.page(c, user, project, cursor))
     if op == "task_complete":
         require(user.writable(project), "项目没有写权限", 403)
         now = time.time_ns()
@@ -394,6 +399,8 @@ def project_notices(user, op, d, out):
     try:
         with closing(db()) as c:
             out["notifications"] = hooks.recent(c, project)
+            if "project_files" not in out and d.get("layer") in (None, "", "project"):
+                out.update(file_feed.page(c, user, project))
     except (sqlite3.Error, OSError) as error:
         LOGGER.warning("读取通知失败 error_type=%s", type(error).__name__)
 
@@ -434,7 +441,10 @@ def _dispatch(user, op, d):
                 c, user, d, encoder, MAX_DISTANCE, track_access=not (user.admin and d.get("live") == "1")
             )
         if op in ("list", "context"):
-            return listing(c, user, d, op == "context")
+            result = listing(c, user, d, op == "context")
+            if op == "context" and d.get("project") and d.get("layer") in (None, "", "project"):
+                result.update(file_feed.page(c, user, user.normalize_project(d["project"])))
+            return result
         if op == "project_manage":
             return project_spaces.manage(c, user, d)
         if op == "memory_move":
@@ -451,6 +461,8 @@ def _dispatch(user, op, d):
                           encoder)
         if op in ("stats", "projects"):
             result = queries.stats(c, user, op == "projects", encoder, _START_TS)
+            if op == "projects":
+                file_feed.include_projects(c, user, result)
             if op == "projects" and user.admin:
                 result["projects"] = project_spaces.directory(c, result["projects"])
             return result

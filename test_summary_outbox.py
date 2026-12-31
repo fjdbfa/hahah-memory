@@ -131,6 +131,8 @@ class SummaryQueueTest(unittest.TestCase):
             self.assertEqual(payload["turn_project"], "demo")
             self.assertEqual(payload["routes"][0]["summary"], "已完成线上部署。\n本轮不额外消耗 Token。\n"
                              "凭据过滤规则已更新。\n指标 耗时，优化前 12ms，优化后 8ms。")
+            # 纳秒时间戳也可能连续出现三个 9。先校验类型，再对其余全部字段检查敏感行。
+            self.assertIs(type(payload.pop("turn_at")), int)
             for excluded in ("星图平台", "内部标记", "密码", "demo_value", "999", "|", "last_assistant_message", tmp):
                 self.assertNotIn(excluded, str(payload))
 

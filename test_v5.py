@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert req("stats")["total"] == 92
     req("stats", who="invalid", status=401)
     assert b"V5" in req("admin", who="invalid")
-    assert rpc("initialize")["serverInfo"]["version"] == "5.4.17"
+    assert rpc("initialize")["serverInfo"]["version"] == "5.5.0"
     assert len(rpc("tools/list")["tools"]) == 23
     assert len(rpc("tools/list", who="legacy")["tools"]) == 10
     # 实际回环 HTTP 长轮询，仅使用此脚本临时身份和合成记录。
@@ -419,6 +419,31 @@ with tempfile.TemporaryDirectory(dir=m.BASE) as tmp:
     assert any(x["id"] == frozen["id"] for x in tool("list", layer="agent")["memories"])
     assert not any(x["id"] == frozen["id"] for x in tool("list", "writer-b", layer="agent")["memories"])
     print("PASS cold archive pagination, stale edit, recovery and private scope", flush=True)
+    # 真实向量模型和回环协议下交替更新同一文件。使用上文隔离夹具中的两个项目身份。
+    tool("session_start", "writer-b", **other)
+    scope = dict(project="demo", library="project", project_path="资料/plan.md")
+    original = tool("file_upload", **scope, **test_files.upload("plan.md", "物资调度安排为周三发车"))["file"]
+    assert original["indexed"] and original["version"] == 1
+    change, = tool("session_poll", "writer-b", **other)["project_files"]
+    assert "周三" in change["excerpt"]
+    target = dict(file_id=original["file_id"], expected_revision=original["revision"])
+    latest = tool("file_upload", "writer-b", **scope, **target,
+                  **test_files.upload("plan.md", "物资调度改为周五发车"))["file"]
+    assert latest["indexed"] and latest["version"] == 2
+    change, = tool("session_poll", "writer-b", **other)["project_files"]
+    assert "周五" in change["excerpt"] and "周三" not in change["excerpt"]
+    assert not tool("session_poll", "writer-b", **other)["refreshed"]
+    for actor in ("writer-a", "writer-b", "legacy"):
+        data = tool("file_read", actor, project="demo", file_id=latest["file_id"])
+        assert data["file"]["version"] == 2 and "周五" in data["chunks"][0]["text"]
+        matches = tool("file_search", actor, q="物资调度", project="demo", library="project")["files"]
+        assert len(matches) == 1 and matches[0]["version"] == 2 and "周三" not in matches[0]["excerpt"]
+    target["expected_revision"] = latest["revision"]
+    result = req("file_restore", dict(target, project="demo", version=1))["file"]
+    assert result["version"] == 3 and result["indexed"]
+    change, = tool("session_poll", "writer-b", **other)["project_files"]
+    assert change["version"] == 3 and "周三" in change["excerpt"]
+    print("PASS project library: two MCP writers, read-only reader, BGE latest search, REST restore", flush=True)
     s.shutdown()
     s.server_close()
     print("ALL OK free bytes", shutil.disk_usage(stage.base).free, flush=True)

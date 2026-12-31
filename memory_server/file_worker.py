@@ -239,7 +239,7 @@ def legacy_ppt(data, depth=0):
 def extract(data, ext):
     """按扩展名选择固定解析器，未知格式不能分派到可执行程序。"""
     source = io.BytesIO(data)
-    if ext in ("txt", "md", "csv"):
+    if ext in ("txt", "md", "csv", "sql"):
         yield from text(data)
     elif ext in ("png", "jpg", "jpeg", "webp", "bmp"):
         from PIL import Image

@@ -23,7 +23,7 @@ MEMORY_WRITES = frozenset(
         "organization-undo",
     }
 )
-FILE_WRITES = frozenset({"file_upload", "file_update", "file_delete"})
+FILE_WRITES = frozenset({"file_upload", "file_update", "file_delete", "file_restore"})
 
 
 class LiveFeed:

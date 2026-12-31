@@ -45,6 +45,13 @@ def initialize(c):
         columns = {row[1] for row in c.execute("PRAGMA table_info(files)")}
         if "preview_shared" not in columns:
             c.execute("ALTER TABLE files ADD COLUMN preview_shared INTEGER NOT NULL DEFAULT 0")
+        # 旧文件即使已共享也仍归作者。只有项目库的逻辑路径参与唯一性约束。
+        if "project_path" not in columns:
+            c.execute("ALTER TABLE files ADD COLUMN project_path TEXT")
+        c.execute("""CREATE UNIQUE INDEX IF NOT EXISTS files_project_path
+                     ON files(project,project_path) WHERE project_path IS NOT NULL""")
+        if "updated_by" not in {row[1] for row in c.execute("PRAGMA table_info(file_versions)")}:
+            c.execute("ALTER TABLE file_versions ADD COLUMN updated_by TEXT")
 
 
 def folder(base):
